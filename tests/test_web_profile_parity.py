@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import sys
-from tempfile import TemporaryDirectory
 import unittest
 
 import anyio
@@ -19,7 +18,6 @@ from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import AnyUrl
 from starlette.testclient import TestClient
 
-from maxmcp.web.auth import PairingStore
 from maxmcp.web.config import DEFAULT_PORT, HOST
 
 
@@ -138,21 +136,16 @@ class BrowserDesktopProfileParityTests(unittest.TestCase):
             self.assertIn("tool_help", names)
             self.assertIn("capture_viewport", names)
 
-        with TemporaryDirectory() as temporary:
-            store = PairingStore(Path(temporary) / "auth.sqlite3")
-            port = DEFAULT_PORT if profile == "code" else 19876
-            app = create_app((ORIGIN,), store, port=port, desktop_sessions=DesktopSessions(parameters))
-            with TestClient(app, base_url=f"http://{HOST}:{port}",
-                            headers={"Origin": ORIGIN, "Accept": "application/json, text/event-stream"}) as http:
-                paired = http.post("/pair", json={"code": store.issue_code()})
-                paired.raise_for_status()
-                http.headers["Authorization"] = "Bearer " + paired.json()["token"]
-                browser = DesktopRpcClient(http)
-                self.assert_result_equal(direct, browser.initialize())
-                for method, params, expected in results:
-                    with self.subTest(profile=profile, method=method):
-                        actual, _ = browser.request(method, params)
-                        self.assert_result_equal(expected, actual)
+        port = DEFAULT_PORT if profile == "code" else 19876
+        app = create_app((ORIGIN,), port=port, desktop_sessions=DesktopSessions(parameters))
+        with TestClient(app, base_url=f"http://{HOST}:{port}",
+                        headers={"Origin": ORIGIN, "Accept": "application/json, text/event-stream"}) as http:
+            browser = DesktopRpcClient(http)
+            self.assert_result_equal(direct, browser.initialize())
+            for method, params, expected in results:
+                with self.subTest(profile=profile, method=method):
+                    actual, _ = browser.request(method, params)
+                    self.assert_result_equal(expected, actual)
 
     def assert_result_equal(self, direct, mediated):
         actual = type(direct).model_validate(mediated)

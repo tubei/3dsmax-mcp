@@ -1,11 +1,11 @@
-"""Give each authenticated Streamable HTTP session its own desktop MCP process."""
+"""Give each browser Streamable HTTP session its own desktop MCP process."""
 
 from __future__ import annotations
 
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,7 +24,6 @@ from starlette.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
-_REVOCATION_POLL_INTERVAL = 5
 
 
 def _desktop_process() -> StdioServerParameters:
@@ -51,7 +50,7 @@ def _progress_token(message: JSONRPCRequest) -> int | str | None:
 
 @dataclass
 class _Session:
-    owner: str
+    origin: str
     transport: StreamableHTTPServerTransport
     ready: anyio.Event = field(default_factory=anyio.Event)
     startup_scope: anyio.CancelScope | None = None
@@ -71,13 +70,11 @@ class DesktopSessions:
         idle_timeout: float = 1800,
         startup_timeout: float = 15,
         max_sessions: int = 16,
-        paired_devices: Callable[[], set[str]] | None = None,
     ):
         self.parameters = parameters if parameters is not None else _desktop_process()
         self.idle_timeout = idle_timeout
         self.startup_timeout = startup_timeout
         self.max_sessions = max_sessions
-        self.paired_devices = paired_devices
         self._sessions: dict[str, _Session] = {}
         self._workers: TaskGroup | None = None
 
@@ -100,23 +97,12 @@ class DesktopSessions:
 
     async def _reap_idle(self) -> None:
         interval = min(60, self.idle_timeout / 2)
-        if self.paired_devices is not None:
-            interval = min(interval, _REVOCATION_POLL_INTERVAL)
         while True:
             await anyio.sleep(interval)
-            sessions = list(self._sessions.values())
-            authorized = None
-            if self.paired_devices is not None and sessions:
-                try:
-                    authorized = await anyio.to_thread.run_sync(self.paired_devices)
-                except Exception:
-                    logger.exception("Could not check browser pairing status")
-                    authorized = set()
             now = monotonic()
-            for session in sessions:
-                revoked = authorized is not None and session.owner not in authorized
+            for session in list(self._sessions.values()):
                 idle = session.ready.is_set() and not session.active_ids and now - session.last_activity >= self.idle_timeout
-                if revoked or idle:
+                if idle:
                     await self._close(session)
 
     async def _close(self, session: _Session) -> None:
@@ -228,9 +214,9 @@ class DesktopSessions:
         if workers is None:
             await _error(503, "Desktop MCP session manager unavailable")(scope, receive, send)
             return
-        owner = scope.get("state", {}).get("device_id")
-        if not owner:
-            await _error(401, "Browser is not paired")(scope, receive, send)
+        origin = scope.get("state", {}).get("browser_origin")
+        if not origin:
+            await _error(403, "Browser origin is required")(scope, receive, send)
             return
 
         request = Request(scope, receive)
@@ -240,7 +226,7 @@ class DesktopSessions:
         if session_ids:
             if len(session_ids) == 1:
                 session = self._sessions.get(session_ids[0])
-            if session is None or session.owner != owner or session.closing or session.failure:
+            if session is None or session.origin != origin or session.closing or session.failure:
                 await _error(404, "Unknown or expired desktop MCP session")(scope, receive, send)
                 return
 
@@ -283,7 +269,7 @@ class DesktopSessions:
                 await _error(503, "Too many desktop MCP sessions", root.id)(scope, receive, send)
                 return
             session_id = uuid4().hex
-            session = _Session(owner, StreamableHTTPServerTransport(
+            session = _Session(origin, StreamableHTTPServerTransport(
                 mcp_session_id=session_id,
                 is_json_response_enabled=False,
             ))

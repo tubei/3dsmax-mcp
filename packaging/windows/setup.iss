@@ -32,36 +32,14 @@ Source: "{#BundleSource}\*"; DestDir: "{commonappdata}\Autodesk\ApplicationPlugi
 Source: "{#RuntimeSource}\*"; DestDir: "{app}\runtime"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Registry]
-Root: HKLM64; Subkey: "Software\3dsmax-mcp"; ValueType: string; ValueName: "InstallId"; ValueData: "{code:NewInstallId}"; Flags: createvalueifdoesntexist uninsdeletevalue
 Root: HKLM64; Subkey: "Software\3dsmax-mcp"; ValueType: string; ValueName: "PythonExe"; ValueData: "{app}\runtime\python.exe"; Flags: uninsdeletevalue uninsdeletekeyifempty
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{localappdata}\3dsmax-mcp\web"
 
 [Code]
-type
-  TInstallGuid = record
-    Data: array[0..15] of Byte;
-  end;
-
 var
   ProfilePage: TInputOptionWizardPage;
-
-function CoCreateGuid(var Guid: TInstallGuid): Integer;
-  external 'CoCreateGuid@ole32.dll stdcall';
-
-function NewInstallId(Param: String): String;
-var
-  Guid: TInstallGuid;
-  I: Integer;
-begin
-  if CoCreateGuid(Guid) <> 0 then
-    RaiseException('Could not generate the 3dsmax-mcp installation identifier.');
-  Result := '';
-  for I := 0 to 15 do
-    Result := Result + Format('%.2x', [Integer(Guid.Data[I])]);
-  Result := Lowercase(Result);
-end;
 
 procedure InitializeWizard();
 var

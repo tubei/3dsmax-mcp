@@ -1,12 +1,8 @@
 """Check the local MCP endpoint with the official SDK, independently of the website."""
 import argparse
 import asyncio
-import getpass
-import hashlib
-import hmac
 import math
 import os
-import secrets
 import sys
 import sysconfig
 from datetime import timedelta
@@ -202,18 +198,13 @@ for name, (size, bottom) in parts.items():
         print("One-step undo verified.")
 
 
-async def smoke(args, code, stdio, base_url):
+async def smoke(args, stdio, base_url):
     async with httpx.AsyncClient(base_url=base_url, headers={"Origin": args.origin}, timeout=150, trust_env=False) as client:
-        response = await client.post("/pair", json={"code": code})
+        response = await client.get("/health")
         response.raise_for_status()
-        pair = response.json()
-        nonce = secrets.token_hex(32)
-        check = await client.get("/health", params={"device_id": pair["device_id"], "nonce": nonce})
-        check.raise_for_status()
-        key = hashlib.sha256(("3dsmax-mcp:health-key:v1:" + pair["token"]).encode("ascii")).digest()
-        expected = hmac.digest(key, bytes.fromhex(nonce), "sha256").hex()
-        require(hmac.compare_digest(check.json()["proof"], expected), "Local service identity check failed")
-        client.headers["Authorization"] = "Bearer " + pair["token"]
+        identity = response.json()
+        require(identity.get("service") == "3dsmax-mcp" and identity.get("transport") == "streamable-http",
+                "Expected the local 3dsmax-mcp Streamable HTTP service")
         async with streamable_http_client(base_url + "/mcp", http_client=client) as (read, write, _):
             async with ClientSession(read, write) as session:
                 snapshot = await desktop_snapshot(session)
@@ -236,7 +227,7 @@ async def smoke(args, code, stdio, base_url):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--origin", help="Exact HTTPS origin in the local allowlist")
+    parser.add_argument("--origin", help="Exact HTTPS or loopback HTTP origin in the local allowlist")
     parser.add_argument("--port", type=int, help="Override the local HTTP port (default: [web] port or 9765)")
     parser.add_argument("--pid", type=int, help="Required if multiple Max instances are open")
     parser.add_argument("--profile", choices=("code", "full"), help="Stdio profile to compare with the running HTTP service")
@@ -267,7 +258,7 @@ def main():
     print(f"Stdio reference read: {len(stdio['tools'])} tools, {len(stdio['prompts'])} prompts, "
           f"{len(stdio['resources'])} resources.")
     if not args.stdio_only:
-        asyncio.run(smoke(args, getpass.getpass("One-time pairing code from Max: ").strip(), stdio, base_url))
+        asyncio.run(smoke(args, stdio, base_url))
 
 
 if __name__ == "__main__":

@@ -14,12 +14,12 @@ if (-not $IsWindows -or [System.Runtime.InteropServices.RuntimeInformation]::OSA
 if (-not (Test-Path -LiteralPath $InnoCompiler)) {
     throw 'Install Inno Setup 6 or pass -InnoCompiler.'
 }
-if ($DefaultOrigin -and $DefaultOrigin -notmatch '^https://[A-Za-z0-9.\-\[\]:]+$') {
-    throw '-DefaultOrigin must be one HTTPS origin, without a path.'
-}
-
 Push-Location (Resolve-Path "$PSScriptRoot\..\..")
 try {
+    if ($DefaultOrigin) {
+        # Validate the override before the SDK builds, using the HTTP service's origin rules.
+        uv run --no-project --python 3.13 python -c 'import sys; from maxmcp.web.config import normalize_origin; normalize_origin(sys.argv[1])' $DefaultOrigin
+    }
     $repository = (Get-Location).Path
     $work = Join-Path $repository 'build\windows-web'
     $bundle = Join-Path $work 'bundle'

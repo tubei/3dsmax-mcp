@@ -597,13 +597,11 @@ fn MCP_StartWebForThisMax =
 )
 MCP_StartWebForThisMax()
 
-rollout MCP_WebConnectionDialog "MCP Web Connection" width:430 height:165
+rollout MCP_WebConnectionDialog "MCP Web Connection" width:430 height:135
 (
 	label sceneLabel "" width:400 align:#left
 	editText stateText "" readOnly:true width:400 height:48
-	button refreshButton "Refresh" width:85 across:3
-	button pairButton "Pair browser" width:110
-	button revokeButton "Revoke browsers" width:120
+	button refreshButton "Refresh" width:85
 
 	fn refreshStatus =
 	(
@@ -616,22 +614,6 @@ rollout MCP_WebConnectionDialog "MCP Web Connection" width:430 height:165
 		refreshStatus()
 	)
 	on refreshButton pressed do refreshStatus()
-	on pairButton pressed do
-	(
-		local code = MCP_WebCommand "maxmcp.web.http pair-code" waitForOutput:true
-		messageBox ("Use this code only on a trusted site. Pairing grants desktop MCP access, including scripts running as your Windows user.\n\n" + code) title:"MCP browser pairing code"
-		refreshStatus()
-	)
-	on revokeButton pressed do
-	(
-		if queryBox "Revoke all browser pairings on this Windows account?" title:"MCP Web Connection" do
-		(
-			local result = MCP_WebCommand "maxmcp.web.http revoke-all" waitForOutput:true
-			if result == "" do result = "Browser pairings revoked."
-			messageBox result title:"MCP Web Connection"
-			refreshStatus()
-		)
-	)
 )
 
 macroScript MCP_Web_Connection category:"MCP" tooltip:"MCP Web Connection" buttonText:"MCP Web Connection"

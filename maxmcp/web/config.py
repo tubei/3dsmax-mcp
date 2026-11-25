@@ -14,7 +14,7 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 9765
 _TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "mcp_config.ini"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
-_ORIGIN_FORMAT = re.compile(r"https://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?")
+_ORIGIN_FORMAT = re.compile(r"https?://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?")
 
 
 def runtime_directory() -> Path:
@@ -22,43 +22,32 @@ def runtime_directory() -> Path:
     return Path(root) / "3dsmax-mcp" / "web"
 
 
-def _installation_id() -> str | None:
-    if os.name != "nt":
-        return None
-    import winreg
-
+def _loopback_host(host: str) -> bool:
+    if host in ("localhost", "[::1]"):
+        return True
     try:
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\3dsmax-mcp",
-            access=winreg.KEY_READ | winreg.KEY_WOW64_64KEY,
-        ) as key:
-            value, kind = winreg.QueryValueEx(key, "InstallId")
-    except FileNotFoundError:
-        return None
-    if kind != winreg.REG_SZ or not re.fullmatch(r"[0-9a-fA-F]{32}", value):
-        raise ValueError("Invalid web installation ID in the Windows registry")
-    return value.lower()
+        return ipaddress.IPv4Address(host).is_loopback
+    except ipaddress.AddressValueError:
+        return False
 
 
-def auth_database() -> Path:
-    install_id = _installation_id()
-    filename = f"auth-{install_id}.sqlite3" if install_id else "auth.sqlite3"
-    return runtime_directory() / filename
-
-
-def _normalize_origin(value: str) -> str:
+def normalize_origin(value: str) -> str:
     if not _ORIGIN_FORMAT.fullmatch(value):
-        raise ValueError("allowed_origins entries must be HTTPS origins without paths or wildcards")
+        raise ValueError("allowed_origins entries must be HTTP or HTTPS origins without paths or wildcards")
     origin = urlsplit(value)
     host = origin.hostname or ""
     if ":" in host:
         host = f"[{ipaddress.IPv6Address(host).compressed}]"
     elif not all(_DNS_LABEL.fullmatch(label) for label in host.rstrip(".").split(".")):
-        raise ValueError("allowed_origins contains an invalid HTTPS hostname")
+        raise ValueError("allowed_origins contains an invalid hostname")
+    if origin.scheme == "http" and not _loopback_host(host):
+        raise ValueError("HTTP origins in allowed_origins must use a loopback address or localhost")
     port = origin.port
     if port == 0:
         raise ValueError("allowed_origins requires a nonzero port")
-    return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
+    default_port = 80 if origin.scheme == "http" else 443
+    authority = host if port in (None, default_port) else f"{host}:{port}"
+    return f"{origin.scheme}://{authority}"
 
 
 def _read_config(config: Path | None, template: Path) -> configparser.ConfigParser:
@@ -86,5 +75,5 @@ def load_origins(config: Path | None = None, template: Path = _TEMPLATE) -> tupl
     parser = _read_config(config, template)
     entries = parser.get("web", "allowed_origins", fallback="")
     return tuple(dict.fromkeys(
-        _normalize_origin(origin.strip()) for origin in entries.split(",") if origin.strip()
+        normalize_origin(origin.strip()) for origin in entries.split(",") if origin.strip()
     ))

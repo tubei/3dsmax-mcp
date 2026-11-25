@@ -5,13 +5,17 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
 
 from mcp.client.stdio import StdioServerParameters
 from starlette.testclient import TestClient
 
+from maxmcp.web.config import DEFAULT_PORT, HOST
 from maxmcp.web.desktop import DesktopSessions
+from maxmcp.web.http import create_app
 
+
+ORIGIN = "http://127.0.0.1:3002"
+OTHER_ORIGIN = "https://test.example"
 
 WORKER = """
 import json, os, pathlib, sys, time
@@ -55,38 +59,30 @@ class DesktopSessionsTests(unittest.TestCase):
             command=sys.executable, args=["-I", "-c", WORKER, str(marker), mode],
         ), **options)
 
-        async def app(scope, receive, send):
-            if scope["type"] == "lifespan":
-                await receive()
-                async with sessions.run():
-                    await send({"type": "lifespan.startup.complete"})
-                    await receive()
-                await send({"type": "lifespan.shutdown.complete"})
-                return
-            scope["state"]["device_id"] = dict(scope["headers"])[b"x-test-device"].decode()
-            return await sessions.handle(scope, receive, send)
+        app = create_app((ORIGIN, OTHER_ORIGIN), desktop_sessions=sessions)
+        return self.enterContext(TestClient(app, base_url=f"http://{HOST}:{DEFAULT_PORT}")), marker
 
-        return self.enterContext(TestClient(app)), marker
-
-    def request(self, client, method, session_id=None, device="one", **extra):
-        headers = {"x-test-device": device, "Accept": "application/json, text/event-stream"}
+    def request(self, client, method, session_id=None, origin=ORIGIN, **extra):
+        headers = {"Origin": origin, "Accept": "application/json, text/event-stream"}
         if session_id is not None:
             headers["Mcp-Session-Id"] = session_id
         if method == "DELETE":
             return client.delete("/mcp", headers=headers)
         return client.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": method, "method": method, **extra})
 
-    def initialize(self, client, device="one"):
-        return self.request(client, "initialize", device=device, params={
+    def initialize(self, client, origin=ORIGIN):
+        return self.request(client, "initialize", origin=origin, params={
             "capabilities": {}, "protocolVersion": "2025-11-25", "clientInfo": {"name": "test", "version": "1"},
         })
 
-    def test_paired_sessions_are_isolated_and_terminate(self):
+    def test_direct_sessions_are_isolated_and_terminate(self):
         client, marker = self.client()
         first = self.initialize(client)
         second = self.initialize(client)
         self.assertEqual(first.status_code, 200, first.text)
         self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(first.headers["Access-Control-Allow-Origin"], ORIGIN)
+        self.assertEqual(first.headers["Access-Control-Expose-Headers"], "Mcp-Session-Id")
         session_a = first.headers["Mcp-Session-Id"]
         session_b = second.headers["Mcp-Session-Id"]
         self.assertNotEqual(session_a, session_b)
@@ -96,7 +92,7 @@ class DesktopSessionsTests(unittest.TestCase):
         self.assertEqual(worker_a.status_code, 200, worker_a.text)
         self.assertEqual(worker_b.status_code, 200, worker_b.text)
         self.assertNotEqual(worker_a.text, worker_b.text)
-        self.assertEqual(self.request(client, "resources/read", session_a, device="two", params=uri).status_code, 404)
+        self.assertEqual(self.request(client, "resources/read", session_a, origin=OTHER_ORIGIN, params=uri).status_code, 404)
         self.assertEqual(self.request(client, "DELETE", session_a).status_code, 200)
         self.assertEqual(self.request(client, "resources/read", session_a, params=uri).status_code, 404)
         deadline = time.monotonic() + 2
@@ -120,7 +116,7 @@ class DesktopSessionsTests(unittest.TestCase):
     def test_invalid_initial_accept_does_not_reserve_worker(self):
         client, _ = self.client(max_sessions=1)
         rejected = client.post("/mcp", headers={
-            "x-test-device": "one", "Accept": "text/event-stream",
+            "Origin": ORIGIN, "Accept": "text/event-stream",
         }, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
         self.assertEqual(rejected.status_code, 406)
         self.assertEqual(self.initialize(client).status_code, 200)
@@ -147,7 +143,7 @@ class DesktopSessionsTests(unittest.TestCase):
             while not marker.with_suffix(".started").exists() and time.monotonic() < deadline:
                 time.sleep(0.01)
             notification = client.post("/mcp", headers={
-                "Mcp-Session-Id": session_id, "x-test-device": "one",
+                "Mcp-Session-Id": session_id, "Origin": ORIGIN,
                 "Accept": "application/json, text/event-stream",
             }, json={
                 "jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": "wait"},
@@ -162,18 +158,3 @@ class DesktopSessionsTests(unittest.TestCase):
         self.assertIn('"id":"fail"', result.text)
         self.assertIn('"message":"Desktop MCP process disconnected"', result.text)
         self.assertEqual(self.request(client, "resources/list", session_id).status_code, 404)
-
-    def test_revocation_terminates_an_active_session(self):
-        owners = {"one"}
-        with patch("maxmcp.web.desktop._REVOCATION_POLL_INTERVAL", 0.05):
-            client, marker = self.client(paired_devices=lambda: owners.copy())
-            session_id = self.initialize(client).headers["Mcp-Session-Id"]
-            with ThreadPoolExecutor(max_workers=1) as executor:
-                pending = executor.submit(self.request, client, "wait", session_id)
-                deadline = time.monotonic() + 2
-                while not marker.with_suffix(".started").exists() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue(marker.with_suffix(".started").exists())
-                owners.clear()
-                pending.result(timeout=2)
-                self.assertEqual(self.request(client, "resources/list", session_id).status_code, 404)
