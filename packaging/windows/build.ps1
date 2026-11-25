@@ -29,15 +29,21 @@ try {
     $version = (Select-String -Path 'pyproject.toml' -Pattern '^version = "([^"]+)"').Matches[0].Groups[1].Value
 
     if (-not $ResumeFromWheel) {
+        uv python install 3.9 3.10 3.11 3.13 --no-bin
+    }
+    # The code generators and packaged runtime use standalone Python, even with .venv active.
+    $managedPython = (uv python find --system --managed-python --no-project 3.13).Trim()
+
+    if (-not $ResumeFromWheel) {
         # Use a clean staging tree so an earlier build cannot supply missing binaries.
         if (Test-Path -LiteralPath $work) {
             Remove-Item -LiteralPath $work -Recurse -Force
         }
         New-Item -ItemType Directory -Path $wheelDir -Force | Out-Null
 
-        uv python install 3.9 3.10 3.11 3.13 --no-bin
         foreach ($year in 2023..2027) {
-            cmake -S native -B "build/windows-web/max-$year" -G 'Visual Studio 17 2022' -A x64 "-DMAX_VERSION=$year"
+            cmake -S native -B "build/windows-web/max-$year" -G 'Visual Studio 17 2022' -A x64 `
+                "-DMAX_VERSION=$year" "-DPython3_EXECUTABLE:FILEPATH=$managedPython"
             cmake --build "build/windows-web/max-$year" --config Release
             $sdkModule = "native\bin\mx_$year"
             New-Item -ItemType Directory -Path $sdkModule -Force | Out-Null
@@ -60,8 +66,6 @@ try {
     $wheel = $wheels[0]
     uv export --locked --no-dev --no-emit-project --output-file (Join-Path $work 'requirements.txt')
 
-    # --no-project alone still discovers .venv. Its Windows python.exe is a launcher.
-    $managedPython = (uv python find --system --managed-python --no-project 3.13).Trim()
     $pythonHome = (& $managedPython -I -c 'import sys; print(sys.base_prefix)').Trim()
     if (-not (Test-Path -LiteralPath (Join-Path $pythonHome 'Lib\os.py') -PathType Leaf)) {
         throw "Missing Python standard library in $pythonHome"
