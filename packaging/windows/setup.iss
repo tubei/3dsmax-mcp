@@ -1,4 +1,4 @@
-; Compile through build.ps1 with Inno Setup 6.
+; Compile through build.ps1.
 [Setup]
 AppId={{56A47E4C-9E1D-488E-AF71-45A379AC1386}
 AppName=3dsmax-mcp
@@ -13,6 +13,19 @@ OutputDir={#OutDir}
 OutputBaseFilename=3dsmax-mcp-{#Version}-Web-Setup
 SolidCompression=yes
 Compression=lzma2
+
+[Messages]
+WizardSelectTasks=Desktop MCP clients
+SelectTasksDesc=Which desktop clients should Setup configure?
+SelectTasksLabel2=Select the clients you use. For browser access only, clear all selections.
+
+[Tasks]
+Name: "claude_code"; Description: "Claude Code (requires the claude CLI on PATH)"
+Name: "codex"; Description: "Codex (requires the codex CLI on PATH)"
+Name: "claude_desktop"; Description: "Claude Desktop"
+Name: "cursor"; Description: "Cursor"
+Name: "antigravity"; Description: "Antigravity"
+Name: "opencode"; Description: "OpenCode"
 
 [Files]
 Source: "{#BundleSource}\*"; DestDir: "{commonappdata}\Autodesk\ApplicationPlugins\3dsmax-mcp"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -31,6 +44,9 @@ type
     Data: array[0..15] of Byte;
   end;
 
+var
+  ProfilePage: TInputOptionWizardPage;
+
 function CoCreateGuid(var Guid: TInstallGuid): Integer;
   external 'CoCreateGuid@ole32.dll stdcall';
 
@@ -47,24 +63,40 @@ begin
   Result := Lowercase(Result);
 end;
 
-function PreserveProfile: String;
+procedure InitializeWizard();
+var
+  Profile: String;
 begin
-  Result := ExpandConstant('{param:TOOLPROFILE|}');
-  if (Result <> '') and (Result <> 'code') and (Result <> 'full') then
-    RaiseException('Tool profile must be code or full.');
+  ProfilePage := CreateInputOptionPage(wpWelcome, 'MCP tool profile',
+    'Which tools should MCP clients list?',
+    'This setting applies to desktop clients and browser connections.', True, False);
+  ProfilePage.Add('Code - run Python scripts and select a 3ds Max instance');
+  ProfilePage.Add('Full - list every tool directly');
+  ProfilePage.Add('Keep my current setting (Code on first install)');
+  Profile := ExpandConstant('{param:TOOLPROFILE|}');
+  if Profile = 'code' then
+    ProfilePage.SelectedValueIndex := 0
+  else if Profile = 'full' then
+    ProfilePage.SelectedValueIndex := 1
+  else
+    ProfilePage.SelectedValueIndex := 2;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Params, Profile: String;
+  Params, Clients: String;
   Code: Integer;
 begin
   if CurStep = ssPostInstall then
   begin
-    Params := '-I -m maxmcp.installer --package-staged --skip-skill';
-    Profile := PreserveProfile();
-    if Profile <> '' then
-      Params := Params + ' --tool-profile ' + Profile;
+    Clients := WizardSelectedTasks(False);
+    if Clients = '' then
+      Clients := 'none';
+    Params := '-I -m maxmcp.installer --package-staged --skip-skill --clients ' + Clients;
+    case ProfilePage.SelectedValueIndex of
+      0: Params := Params + ' --tool-profile code';
+      1: Params := Params + ' --tool-profile full';
+    end;
     if not ExecAsOriginalUser(ExpandConstant('{app}\runtime\python.exe'), Params, '',
         SW_HIDE, ewWaitUntilTerminated, Code) then
       RaiseException('Could not start per-user 3dsmax-mcp setup. Windows error ' + IntToStr(Code));

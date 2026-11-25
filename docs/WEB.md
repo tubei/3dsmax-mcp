@@ -4,7 +4,10 @@
 
 ## 安装与使用
 
-1. 关闭 3ds Max，运行本 fork 构建的 Windows Setup。安装包携带 Python、本机服务、Max 插件和启动脚本。
+1. 关闭 3ds Max，运行本 fork 构建的 Windows Setup。先选工具模式，再勾选要注册的桌面客户端。
+
+   - **Code** 通过 Python 调用工具，**Full** 在客户端直接列出每个工具。默认的 **Keep my current setting** 沿用当前 Windows 用户的配置，首次安装使用 Code。此设置同时作用于网页和桌面客户端。
+   - 客户端可多选。只用网页时可以取消全部勾选。重装时取消某项会跳过该客户端，已有注册会保留。Claude Code 和 Codex 需要各自的 CLI 已在当前用户的 PATH 中。
 2. 在 `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini` 的 `[web]` 段配置允许访问的网站和本机 HTTP 端口。每个网站只写 HTTPS 协议、域名和必要的端口。示例域名需替换为实际网站。
 
    ```ini
@@ -50,7 +53,9 @@ pwsh -File packaging/windows/build.ps1 -DefaultOrigin 'https://app.example.com'
 
 打包脚本依次编译五个年份的原生插件和 Python 扩展，并将安装程序生成到 `dist`。只有单个年份 SDK 的开发机可以按高级指南先编译该年份，使用源码安装，然后运行实机测试。[单年份构建步骤](ADVANCED.md#building-the-native-bridge)
 
-如果当前这次构建已在 `build\windows-web\wheel` 生成 wheel，之后组装 Python 运行时或生成安装包失败，可以给原命令加上 `-ResumeFromWheel`。脚本会用该 wheel 重建运行时和安装包，复用已经编译好的插件。续跑时沿用原来的 `-DefaultOrigin` 和 `-InnoCompiler` 参数。修改插件或 Python 源码后应重新执行完整构建。
+如果当前这次构建已在 `build\windows-web\wheel` 生成 wheel，之后组装 Python 运行时或生成安装包失败，可以给原命令加上 `-ResumeFromWheel`。脚本会用该 wheel 重建运行时和安装包，复用已经编译好的插件。续跑时沿用原来的 `-DefaultOrigin` 和 `-InnoCompiler` 参数。
+
+如果只修改了 Python 安装逻辑（`install.py`）和安装向导（`setup.iss`），在上次完整构建成功的 Windows 源码目录先运行 `uv build --wheel --out-dir .\build\windows-web\wheel`，再用 `-ResumeFromWheel` 打包。这样会将新版 Python 安装逻辑装入运行时，并复用 `native\bin` 中五个年份的插件及已打包的 Max 依赖。修改原生插件后应重新执行完整构建。
 
 装好后打开 Max，使用包含本仓库锁定依赖的 Python 运行下列测试。脚本从本机配置读取 HTTP 端口，也可用 `--port` 指定，通过命令行提示接收 Max 的一次性配对码。传入的 Origin 用于本机服务的来源校验。
 
