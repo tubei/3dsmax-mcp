@@ -43,19 +43,7 @@
 
 ## 构建与验证
 
-Windows x64 构建环境需要 Visual Studio 2022 的 C++ 工作负载、CMake、uv、PowerShell 7.3 或更新版本、Inno Setup 6，以及 2023–2027 各年份的 3ds Max SDK。从仓库根目录运行以下命令。将示例来源替换为发布域名。
-
-```powershell
-pwsh -File packaging/windows/build.ps1 -DefaultOrigin 'https://app.example.com'
-```
-
-`-DefaultOrigin` 接受一个 HTTPS 或回环 HTTP 来源。要打包多个默认来源，用逗号分隔写入源码的 `maxmcp\assets\mcp_config.ini`，并省略 `-DefaultOrigin`。
-
-打包脚本依次编译五个年份的原生插件和 Python 扩展，并将安装程序生成到 `dist`。只有单个年份 SDK 的开发机可以按高级指南先编译该年份，使用源码安装，然后运行实机测试。[单年份构建步骤](ADVANCED.md#building-the-native-bridge)
-
-如果当前这次构建已在 `build\windows-web\wheel` 生成 wheel，之后组装 Python 运行时或生成安装包失败，可以给原命令加上 `-ResumeFromWheel`。脚本会用该 wheel 重建运行时和安装包，复用已经编译好的插件。续跑时沿用原来的 `-DefaultOrigin` 和 `-InnoCompiler` 参数。
-
-如果只修改了 Python 安装逻辑（`install.py`）和安装向导（`setup.iss`），在上次完整构建成功的 Windows 源码目录先运行 `uv build --wheel --out-dir .\build\windows-web\wheel`，再用 `-ResumeFromWheel` 打包。这样会将新版 Python 安装逻辑装入运行时，并复用 `native\bin` 中五个年份的插件及已打包的 Max 依赖。修改原生插件后应重新执行完整构建。
+工具下载、五套 SDK 的路径检查、完整构建、默认来源配置和从 wheel 续跑见[在 Windows 上编译并打包](WINDOWS_BUILD.md)。
 
 装好后打开 Max，使用包含本仓库锁定依赖的 Python 运行下列测试。脚本从本机配置读取 HTTP 端口，也可用 `--port` 指定。传入的 Origin 必须与白名单中的一项匹配。
 
