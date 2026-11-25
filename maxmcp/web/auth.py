@@ -16,7 +16,7 @@ from pathlib import Path
 CODE_TTL_SECONDS = 300
 CODE_ATTEMPTS = 6
 _CODE = re.compile(r"[0-9]{6}")
-_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+_TOKEN = re.compile(r"(?:v2\.)?[A-Za-z0-9_-]{43}")
 _DEVICE = re.compile(r"[0-9a-f]{32}")
 _NONCE = re.compile(r"[0-9a-f]{64}")
 
@@ -36,7 +36,7 @@ class PairingStore:
         path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         with self._connect() as db:
             db.execute("""
-                CREATE TABLE IF NOT EXISTS code (
+                CREATE TABLE IF NOT EXISTS desktop_code (
                     id INTEGER PRIMARY KEY CHECK(id = 1), digest BLOB NOT NULL,
                     deadline REAL NOT NULL, attempts INTEGER NOT NULL
                 )
@@ -61,7 +61,7 @@ class PairingStore:
         code = f"{secrets.randbelow(1_000_000):06d}"
         with self._connect() as db:
             db.execute(
-                "INSERT OR REPLACE INTO code VALUES (1, ?, ?, ?)",
+                "INSERT OR REPLACE INTO desktop_code VALUES (1, ?, ?, ?)",
                 (_digest(code), self.clock() + CODE_TTL_SECONDS, CODE_ATTEMPTS),
             )
         return code
@@ -71,22 +71,24 @@ class PairingStore:
             return None
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            stored = db.execute("SELECT digest, deadline, attempts FROM code WHERE id = 1").fetchone()
+            stored = db.execute("SELECT digest, deadline, attempts FROM desktop_code WHERE id = 1").fetchone()
             if stored is None or stored[1] <= self.clock() or stored[2] <= 0:
                 return None
             if not hmac.compare_digest(stored[0], _digest(code)):
-                db.execute("UPDATE code SET attempts = attempts - 1 WHERE id = 1")
+                db.execute("UPDATE desktop_code SET attempts = attempts - 1 WHERE id = 1")
                 return None
-            token = secrets.token_urlsafe(32)
-            db.execute("DELETE FROM code WHERE id = 1")
+            token = "v2." + secrets.token_urlsafe(32)
+            db.execute("DELETE FROM desktop_code WHERE id = 1")
             db.execute(
                 "INSERT INTO devices VALUES (?, ?, ?, ?)",
                 (_digest(token), origin, secrets.token_hex(16), _proof_key(token)),
             )
             return token
 
-    def authenticate(self, origin: str, token: str) -> str | None:
-        if not _TOKEN.fullmatch(token):
+    def authenticate(self, origin: str, token: str, desktop: bool = False) -> str | None:
+        # Versioned tokens are hashed in full. Existing six-tool grants cannot
+        # gain script access by altering their prefix or redeeming an old code.
+        if not _TOKEN.fullmatch(token) or (desktop and not token.startswith("v2.")):
             return None
         with self._connect() as db:
             row = db.execute(
@@ -105,7 +107,12 @@ class PairingStore:
             ).fetchone()
         return hmac.new(row[0], bytes.fromhex(nonce), hashlib.sha256).hexdigest() if row else None
 
+    def paired_devices(self) -> set[str]:
+        """Owners whose already-open HTTP streams may continue receiving messages."""
+        with self._connect() as db:
+            return {row[0] for row in db.execute("SELECT device_id FROM devices")}
+
     def revoke_all(self) -> None:
         with self._connect() as db:
-            db.execute("DELETE FROM code")
+            db.execute("DELETE FROM desktop_code")
             db.execute("DELETE FROM devices")

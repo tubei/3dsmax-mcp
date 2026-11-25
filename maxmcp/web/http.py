@@ -1,4 +1,4 @@
-"""Browser-only MCP transport with an explicit, limited tool surface."""
+"""Authenticated HTTP transport for desktop MCP and scene-bound box operations."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import socket
 import sqlite3
 import sys
 from collections.abc import Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
 import anyio
@@ -18,14 +19,17 @@ from mcp.server.fastmcp import Context, FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from mcp.server.fastmcp.utilities.types import Image
 from mcp.server.transport_security import TransportSecuritySettings
+from starlette.applications import Starlette
 from starlette.datastructures import Headers
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .auth import CODE_TTL_SECONDS, PairingStore
 from .config import HOST, PORT, auth_database, load_origins
+from .desktop import DesktopSessions
 from .schema import BoxEdits, NodeHandle, OperationID
 
 
@@ -46,14 +50,16 @@ class _BrowserGate:
             await _reply({"error": "Website origin or local address is not allowed"}, 403)(scope, receive, send)
             return
 
-        if scope["path"] == "/mcp" and scope["method"] != "OPTIONS":
+        if scope["path"] in ("/mcp", "/scene/mcp") and scope["method"] != "OPTIONS":
             auth = headers.getlist("authorization")
             scheme, _, token = auth[0].partition(" ") if len(auth) == 1 else ("", "", "")
             device_id = None
             if scheme.lower() == "bearer":
-                device_id = await anyio.to_thread.run_sync(self.store.authenticate, origins[0], token)
+                device_id = await anyio.to_thread.run_sync(
+                    self.store.authenticate, origins[0], token, scope["path"] == "/mcp",
+                )
             if device_id is None:
-                response = _reply({"error": "Browser is not paired"}, 401)
+                response = _reply({"error": "Pair this browser in 3ds Max to use this endpoint"}, 401)
                 response.headers["WWW-Authenticate"] = "Bearer"
                 response.headers["Access-Control-Allow-Origin"] = origins[0]
                 response.headers["Vary"] = "Origin"
@@ -130,11 +136,14 @@ def create_app(
     origins: tuple[str, ...],
     store: PairingStore,
     operations_factory: Callable[[str], Any] = _web_operations,
+    *,
+    desktop_sessions: DesktopSessions | None = None,
 ) -> ASGIApp:
     mcp = FastMCP(
         "3dsmax-mcp",
         host=HOST,
         port=PORT,
+        streamable_http_path="/scene/mcp",
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(
@@ -147,7 +156,7 @@ def create_app(
 
     @mcp.custom_route("/health", methods=["GET"])
     async def health(request: Request) -> JSONResponse:
-        identity = {"service": "3dsmax-mcp", "transport": "streamable-http", "version": 1}
+        identity = {"service": "3dsmax-mcp", "transport": "streamable-http", "version": 2}
         device_id = request.query_params.get("device_id")
         nonce = request.query_params.get("nonce")
         if device_id is None and nonce is None:
@@ -183,8 +192,20 @@ def create_app(
             return _reply({"error": "Pairing was revoked"}, 401)
         return _reply({"token": token, "token_type": "Bearer", "device_id": device_id})
 
+    scene_app = mcp.streamable_http_app()
+    desktop = desktop_sessions if desktop_sessions is not None else DesktopSessions(paired_devices=store.paired_devices)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with desktop.run(), mcp.session_manager.run():
+            yield
+
+    app = Starlette(routes=[
+        Route("/mcp", desktop, methods=["GET", "POST", "DELETE"]),
+        Mount("/", scene_app),
+    ], lifespan=lifespan)
     cors = CORSMiddleware(
-        mcp.streamable_http_app(),
+        app,
         allow_origins=list(origins),
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "Mcp-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID"],

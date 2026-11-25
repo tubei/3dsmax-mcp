@@ -1,6 +1,8 @@
 import hashlib
 import hmac
 import logging
+from contextlib import closing
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -99,12 +101,14 @@ class WebHttpTests(unittest.TestCase):
         origin = {"Origin": SITE}
         paired = self.client.post("/pair", json={"code": code}, headers=origin)
         self.assertEqual(paired.status_code, 200, paired.text)
+        self.assertEqual(self.store.paired_devices(), {paired.json()["device_id"]})
         self.assertEqual(self.client.post("/pair", json={"code": code}, headers=origin).status_code, 401)
         token = paired.json()["token"]
         self.assertIsNotNone(PairingStore(self.root / "auth.sqlite3").authenticate(SITE, token))
         wrong_origin = self.client.post("/mcp", headers={"Origin": OTHER_SITE, "Authorization": "Bearer " + token})
         self.assertEqual(wrong_origin.status_code, 401)
         self.store.revoke_all()
+        self.assertEqual(self.store.paired_devices(), set())
         revoked = self.client.post("/mcp", headers={**origin, "Authorization": "Bearer " + token})
         self.assertEqual(revoked.status_code, 401)
 
@@ -140,8 +144,36 @@ class WebHttpTests(unittest.TestCase):
         self.store.revoke_all()
         self.assertEqual(self.client.get("/health", params=query, headers={"Origin": SITE}).status_code, 401)
 
-    def test_mcp_cors_preflight_and_public_tool_list(self):
-        preflight = self.client.options("/mcp", headers={
+    def test_legacy_credentials_keep_their_original_permissions(self):
+        token = "a" * 43
+        # Recreate the grants and outstanding code of the previous six-tool release.
+        with closing(sqlite3.connect(self.store.path)) as db, db:
+            db.execute("INSERT INTO devices VALUES (?, ?, ?, ?)",
+                       (hashlib.sha256(token.encode()).digest(), SITE, "old-device", b"proof-key"))
+            db.execute("CREATE TABLE IF NOT EXISTS code (id INTEGER PRIMARY KEY, digest BLOB, deadline REAL, attempts INTEGER)")
+            db.execute("INSERT OR REPLACE INTO code VALUES (1, ?, 9999999999, 6)",
+                       (hashlib.sha256(b"987654").digest(),))
+        headers = {"Origin": SITE, "Authorization": f"Bearer {token}", "Accept": "application/json, text/event-stream"}
+        reopen = PairingStore(self.store.path)
+        self.assertIsNone(reopen.redeem(SITE, "987654"))
+        standard = self.client.post("/mcp", headers=headers)
+        self.assertEqual(standard.status_code, 401, standard.text)
+        scene = self.client.post("/scene/mcp", headers=headers, json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        self.assertEqual(scene.status_code, 200, scene.text)
+        self.assertIn("apply_scene_edits", {t["name"] for t in scene.json()["result"]["tools"]})
+
+    def test_both_endpoints_require_pairing_and_accept_session_headers(self):
+        for endpoint in ("/mcp", "/scene/mcp"):
+            headers = {"Origin": SITE}
+            self.assertEqual(self.client.post(endpoint, headers=headers).status_code, 401)
+            preflight = self.client.options(endpoint, headers={**headers,
+                "Access-Control-Request-Method": "DELETE",
+                "Access-Control-Request-Headers": "authorization,mcp-session-id,mcp-protocol-version"})
+            self.assertEqual(preflight.status_code, 200, preflight.text)
+
+    def test_scene_endpoint_keeps_the_scoped_tools(self):
+        preflight = self.client.options("/scene/mcp", headers={
             "Origin": SITE,
             "Access-Control-Request-Method": "POST",
             "Access-Control-Request-Headers": "authorization, content-type, mcp-protocol-version",
@@ -154,14 +186,14 @@ class WebHttpTests(unittest.TestCase):
             "Authorization": "Bearer " + token,
             "Accept": "application/json, text/event-stream",
         }
-        initialized = self.client.post("/mcp", headers=headers, json={
+        initialized = self.client.post("/scene/mcp", headers=headers, json={
             "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
                 "protocolVersion": "2025-11-25", "capabilities": {},
                 "clientInfo": {"name": "test", "version": "1"},
             },
         })
         self.assertEqual(initialized.status_code, 200, initialized.text)
-        response = self.client.post("/mcp", headers=headers, json={
+        response = self.client.post("/scene/mcp", headers=headers, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",
         })
         self.assertEqual(response.status_code, 200, response.text)
@@ -175,7 +207,7 @@ class WebHttpTests(unittest.TestCase):
             set(edit_schema["properties"]["edits"]["items"]["discriminator"]["mapping"]),
             {"create_box", "update_box"},
         )
-        bound = self.client.post("/mcp", headers=headers, json={
+        bound = self.client.post("/scene/mcp", headers=headers, json={
             "jsonrpc": "2.0", "id": 3, "method": "tools/call",
             "params": {"name": "bind_scene", "arguments": {"pid": 123}},
         })

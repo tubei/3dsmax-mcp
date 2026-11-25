@@ -619,7 +619,7 @@ rollout MCP_WebConnectionDialog "MCP Web Connection" width:430 height:165
 	on pairButton pressed do
 	(
 		local code = MCP_WebCommand "maxmcp.web.http pair-code" waitForOutput:true
-		messageBox code title:"MCP browser pairing code"
+		messageBox ("Use this code only on a trusted site. Pairing grants desktop MCP access, including scripts running as your Windows user.\n\n" + code) title:"MCP browser pairing code"
 		refreshStatus()
 	)
 	on revokeButton pressed do
