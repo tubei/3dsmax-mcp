@@ -14,8 +14,8 @@ from starlette.testclient import TestClient
 
 from maxmcp.cli import main
 from maxmcp.web.auth import PairingStore
-from maxmcp.web.config import auth_database, load_origins
-from maxmcp.web.http import HOST, PORT, create_app
+from maxmcp.web.config import DEFAULT_PORT, HOST, auth_database, load_origins, load_port
+from maxmcp.web.http import create_app
 
 
 SITE = "https://product.example"
@@ -46,7 +46,7 @@ class WebHttpTests(unittest.TestCase):
         logging.disable(logging.INFO)
         self.client = self.enterContext(TestClient(
             create_app((SITE, OTHER_SITE), self.store),
-            base_url=f"http://{HOST}:{PORT}",
+            base_url=f"http://{HOST}:{DEFAULT_PORT}",
         ))
 
     def test_missing_and_explicitly_empty_configuration(self):
@@ -61,6 +61,36 @@ class WebHttpTests(unittest.TestCase):
         user_config.write_text("[web]\nallowed_origins = https://*.example\n", encoding="utf-8")
         with self.assertRaises(ValueError):
             load_origins(user_config, template)
+
+    def test_web_port_defaults_and_overrides(self):
+        config = self.root / "user.ini"
+        template = self.root / "template.ini"
+        config.write_text(f"[web]\nallowed_origins = {SITE}\n", encoding="utf-8")
+        self.assertEqual(load_port(config), 9765)
+        self.assertEqual(load_port(config, template), 9765)
+        template.write_text("[web]\nport = 9977\n", encoding="utf-8")
+        self.assertEqual(load_port(config, template), 9977)
+        for port in (1, 65535):
+            config.write_text(f"[web]\nport = {port}\n", encoding="utf-8")
+            self.assertEqual(load_port(config, template), port)
+        for value in ("", "0", "65536", "-1", "abc"):
+            with self.subTest(value=value):
+                config.write_text(f"[web]\nport = {value}\n", encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "port"):
+                    load_port(config, template)
+
+    def test_host_header_matches_the_listener_port(self):
+        for port in (9765, 19876, 80):
+            with self.subTest(port=port), TestClient(
+                create_app((SITE,), self.store, port=port), base_url=f"http://{HOST}:{port}",
+                headers={"Origin": SITE},
+            ) as client:
+                self.assertEqual(client.get("/health").status_code, 200)
+                self.assertEqual(client.get("/health", headers={"Host": f"{HOST}:{port}"}).status_code, 200)
+                wrong_host = {"Host": f"{HOST}:12345"}
+                self.assertEqual(client.get("/health", headers=wrong_host).status_code, 403)
+                if port != 80:
+                    self.assertEqual(client.get("/health", headers={"Host": HOST}).status_code, 403)
 
     def test_pairing_database_is_scoped_to_the_current_installation(self):
         install_id = "00" * 16

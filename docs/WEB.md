@@ -1,22 +1,23 @@
 # Windows 本机网页连接
 
-本 fork 为 3ds Max 2023–2027 提供独立的浏览器 MCP 入口。桌面客户端仍通过原有的 stdio 命令启动服务。网页使用 `http://127.0.0.1:8766/mcp`。原项目的可选 TCP 监听使用 8765。
+本 fork 为 3ds Max 2023–2027 提供独立的浏览器 MCP 入口。桌面客户端仍通过原有的 stdio 命令启动服务。网页默认连接 `http://127.0.0.1:9765/mcp`。原项目的可选 TCP 监听使用 8765。
 
 ## 安装与使用
 
 1. 关闭 3ds Max，运行本 fork 构建的 Windows Setup。安装包携带 Python、本机服务、Max 插件和启动脚本。
-2. 在 `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini` 配置允许访问的网址。每项只写 HTTPS 协议、域名和必要的端口。示例域名需替换为实际网站。
+2. 在 `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini` 的 `[web]` 段配置允许访问的网站和本机 HTTP 端口。每个网站只写 HTTPS 协议、域名和必要的端口。示例域名需替换为实际网站。
 
    ```ini
    [web]
+   port = 9765
    allowed_origins = https://app.example.com, https://studio.example.com:8443
    ```
 
-   已有配置优先。缺少此项时使用发行包默认值。显式留空会关闭网页接入。本仓库模板的默认值为空，可在打包时指定。修改后关闭所有 Max 窗口，等本机服务退出，再启动 Max。
+   `port` 可设为 1–65535 的整数。省略时使用 9765。`allowed_origins` 使用现有配置或发行包默认值，可在打包时指定，显式留空会关闭网页接入。修改配置后关闭所有 Max 窗口，等本机服务退出，再启动 Max。若改了端口，网页连接地址也要使用新端口。
 3. 在 Max 的自定义用户界面中找到 **MCP → MCP Web Connection** 动作，可绑定为工具栏按钮或快捷键。打开面板，查看本机服务状态和场景，生成六位配对码。
 4. 在已允许的网站点击连接，按 Chrome 提示授权本机访问，并输入配对码。新配对的网站可以调用与桌面端一样的脚本工具，以当前 Windows 用户身份执行脚本。同一配对码最多有六次尝试机会，有效期五分钟。需要切断浏览器授权时，在 Max 面板撤销配对。
 
-同一 Windows 用户的多个 Max 共用一个服务。固定端口已被占用时，面板会显示错误详情。网页配对后，可在当前 MCP 会话中选择要操作的 Max 实例。
+同一 Windows 用户的多个 Max 共用一个服务。配置的端口已被占用时，面板会显示错误详情。网页配对后，可在当前 MCP 会话中选择要操作的 Max 实例。
 
 ## 本机接口
 
@@ -49,7 +50,7 @@ pwsh -File packaging/windows/build.ps1 -DefaultOrigin 'https://app.example.com'
 
 打包脚本依次编译五个年份的原生插件和 Python 扩展，并将安装程序生成到 `dist`。只有单个年份 SDK 的开发机可以按高级指南先编译该年份，使用源码安装，然后运行实机测试。[单年份构建步骤](ADVANCED.md#building-the-native-bridge)
 
-装好后打开 Max，使用包含本仓库锁定依赖的 Python 运行下列测试。脚本只连接本机，通过命令行提示接收 Max 的一次性配对码；传入 Origin 不会访问对应网站。
+装好后打开 Max，使用包含本仓库锁定依赖的 Python 运行下列测试。脚本从本机配置读取 HTTP 端口，也可用 `--port` 指定，通过命令行提示接收 Max 的一次性配对码。传入的 Origin 用于本机服务的来源校验。
 
 ```powershell
 uv run --locked --no-install-project python packaging/windows/smoke_web.py --origin https://app.example.com

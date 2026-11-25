@@ -19,8 +19,6 @@ from mcp.client.stdio import stdio_client
 from mcp.client.streamable_http import streamable_http_client
 
 
-BASE = "http://127.0.0.1:8766"
-
 SCENE_PREVIEW = """
 if not mx.show(mx.tools.capture_viewport(source="active", max_width=960)):
     raise RuntimeError("No viewport image was captured")
@@ -204,19 +202,19 @@ for name, (size, bottom) in parts.items():
         print("One-step undo verified.")
 
 
-async def smoke(args, code, stdio):
-    async with httpx.AsyncClient(headers={"Origin": args.origin}, timeout=150, trust_env=False) as client:
-        response = await client.post(BASE + "/pair", json={"code": code})
+async def smoke(args, code, stdio, base_url):
+    async with httpx.AsyncClient(base_url=base_url, headers={"Origin": args.origin}, timeout=150, trust_env=False) as client:
+        response = await client.post("/pair", json={"code": code})
         response.raise_for_status()
         pair = response.json()
         nonce = secrets.token_hex(32)
-        check = await client.get(BASE + "/health", params={"device_id": pair["device_id"], "nonce": nonce})
+        check = await client.get("/health", params={"device_id": pair["device_id"], "nonce": nonce})
         check.raise_for_status()
         key = hashlib.sha256(("3dsmax-mcp:health-key:v1:" + pair["token"]).encode("ascii")).digest()
         expected = hmac.digest(key, bytes.fromhex(nonce), "sha256").hex()
         require(hmac.compare_digest(check.json()["proof"], expected), "Local service identity check failed")
         client.headers["Authorization"] = "Bearer " + pair["token"]
-        async with streamable_http_client(BASE + "/mcp", http_client=client) as (read, write, _):
+        async with streamable_http_client(base_url + "/mcp", http_client=client) as (read, write, _):
             async with ClientSession(read, write) as session:
                 snapshot = await desktop_snapshot(session)
                 compare_desktop(snapshot, stdio)
@@ -239,6 +237,7 @@ async def smoke(args, code, stdio):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", help="Exact HTTPS origin in the local allowlist")
+    parser.add_argument("--port", type=int, help="Override the local HTTP port (default: [web] port or 9765)")
     parser.add_argument("--pid", type=int, help="Required if multiple Max instances are open")
     parser.add_argument("--profile", choices=("code", "full"), help="Stdio profile to compare with the running HTTP service")
     parser.add_argument("--stdio-python", help="Use the specified packaged Python executable for the stdio reference")
@@ -250,13 +249,25 @@ def main():
     args = parser.parse_args()
     if args.check_undo and not args.table:
         parser.error("--check-undo requires --table")
-    if not args.stdio_only and not args.origin:
-        parser.error("--origin is required when contacting the HTTP service")
+    if not args.stdio_only:
+        if not args.origin:
+            parser.error("--origin is required when contacting the HTTP service")
+        # The documented uv invocation installs dependencies without this project.
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+        from maxmcp.web.config import HOST, load_port
+
+        try:
+            port = args.port if args.port is not None else load_port()
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not 1 <= port <= 65535:
+            parser.error("--port must be between 1 and 65535")
+        base_url = f"http://{HOST}:{port}"
     stdio = asyncio.run(read_stdio(args))
     print(f"Stdio reference read: {len(stdio['tools'])} tools, {len(stdio['prompts'])} prompts, "
           f"{len(stdio['resources'])} resources.")
     if not args.stdio_only:
-        asyncio.run(smoke(args, getpass.getpass("One-time pairing code from Max: ").strip(), stdio))
+        asyncio.run(smoke(args, getpass.getpass("One-time pairing code from Max: ").strip(), stdio, base_url))
 
 
 if __name__ == "__main__":

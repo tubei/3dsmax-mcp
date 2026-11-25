@@ -20,7 +20,7 @@ from pydantic import AnyUrl
 from starlette.testclient import TestClient
 
 from maxmcp.web.auth import PairingStore
-from maxmcp.web.config import HOST, PORT
+from maxmcp.web.config import DEFAULT_PORT, HOST
 
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -140,8 +140,9 @@ class BrowserDesktopProfileParityTests(unittest.TestCase):
 
         with TemporaryDirectory() as temporary:
             store = PairingStore(Path(temporary) / "auth.sqlite3")
-            app = create_app((ORIGIN,), store, desktop_sessions=DesktopSessions(parameters))
-            with TestClient(app, base_url=f"http://{HOST}:{PORT}",
+            port = DEFAULT_PORT if profile == "code" else 19876
+            app = create_app((ORIGIN,), store, port=port, desktop_sessions=DesktopSessions(parameters))
+            with TestClient(app, base_url=f"http://{HOST}:{port}",
                             headers={"Origin": ORIGIN, "Accept": "application/json, text/event-stream"}) as http:
                 paired = http.post("/pair", json={"code": store.issue_code()})
                 paired.raise_for_status()

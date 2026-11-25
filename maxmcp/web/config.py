@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 
 HOST = "127.0.0.1"
-PORT = 8766
+DEFAULT_PORT = 9765
 _TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "mcp_config.ini"
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _ORIGIN_FORMAT = re.compile(r"https://(?:[A-Za-z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]+)?")
@@ -61,7 +61,7 @@ def _normalize_origin(value: str) -> str:
     return f"https://{host}" if port in (None, 443) else f"https://{host}:{port}"
 
 
-def load_origins(config: Path | None = None, template: Path = _TEMPLATE) -> tuple[str, ...]:
+def _read_config(config: Path | None, template: Path) -> configparser.ConfigParser:
     config = config if config is not None else runtime_directory().parent / "mcp_config.ini"
     parser = configparser.ConfigParser(interpolation=None)
     for path in (template, config):
@@ -72,6 +72,18 @@ def load_origins(config: Path | None = None, template: Path = _TEMPLATE) -> tupl
             continue
         except configparser.Error as exc:
             raise ValueError(f"Cannot parse {path.name}: {exc}") from exc
+    return parser
+
+
+def load_port(config: Path | None = None, template: Path = _TEMPLATE) -> int:
+    value = _read_config(config, template).get("web", "port", fallback=str(DEFAULT_PORT))
+    if not re.fullmatch(r"[0-9]{1,5}", value) or not 1 <= int(value) <= 65535:
+        raise ValueError("[web] port must be an integer from 1 to 65535")
+    return int(value)
+
+
+def load_origins(config: Path | None = None, template: Path = _TEMPLATE) -> tuple[str, ...]:
+    parser = _read_config(config, template)
     entries = parser.get("web", "allowed_origins", fallback="")
     return tuple(dict.fromkeys(
         _normalize_origin(origin.strip()) for origin in entries.split(",") if origin.strip()

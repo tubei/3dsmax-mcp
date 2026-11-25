@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from ..core.process_health import process_gone, process_start_time
-from .config import HOST, PORT
+from .config import HOST, load_port
 
 
 def _runtime_directory() -> Path:
@@ -90,7 +90,9 @@ def _service_lock(directory: Path):
                 msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
 
 
-def bind_loopback(port: int = PORT) -> socket.socket:
+def bind_loopback(port: int | None = None) -> socket.socket:
+    if port is None:
+        port = load_port()
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
         if sys.platform == "win32":
@@ -113,13 +115,18 @@ def run_service(serve) -> int:
         if not live_max_pids(directory):
             return 1
         try:
-            listener = bind_loopback()
+            port = load_port()
+        except (OSError, ValueError) as exc:
+            _write_record(record, status="error", detail=str(exc))
+            return 1
+        try:
+            listener = bind_loopback(port)
         except OSError as exc:
-            _write_record(record, status="error", detail=f"Port {PORT} could not be reserved: {exc}")
+            _write_record(record, status="error", detail=f"Port {port} could not be reserved: {exc}")
             return 1
 
         try:
-            _write_record(record, status="running", pid=os.getpid())
+            _write_record(record, status="running", pid=os.getpid(), port=port)
             empty_since = None
 
             def stop_requested() -> bool:
@@ -137,7 +144,7 @@ def run_service(serve) -> int:
                 # A launcher which registered before this marker is visible here.
                 # A later launcher sees the marker and waits for the lock to clear.
                 if live_max_pids(directory):
-                    _write_record(record, status="running", pid=os.getpid())
+                    _write_record(record, status="running", pid=os.getpid(), port=port)
                     empty_since = None
                     return False
                 return True
@@ -161,7 +168,9 @@ def _status(directory: Path) -> str:
         record = _read_record(directory / "service.json")
         if not acquired:
             if record.get("status") == "running":
-                return f"Web service listening at http://{HOST}:{PORT}/mcp"
+                if "port" in record:
+                    return f"Web service listening at http://{HOST}:{record['port']}/mcp"
+                return "Web service is running."
             if record.get("status") == "stopping":
                 return "Web service is stopping."
             return "Web service is starting."

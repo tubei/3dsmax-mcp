@@ -24,13 +24,16 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from .auth import PairingStore
-from .config import HOST, PORT, auth_database, load_origins
+from .config import DEFAULT_PORT, HOST, auth_database, load_origins, load_port
 from .desktop import DesktopSessions
 
 
 class _BrowserGate:
-    def __init__(self, app: ASGIApp, origins: tuple[str, ...], store: PairingStore, paths: set[str]):
+    def __init__(self, app: ASGIApp, origins: tuple[str, ...], store: PairingStore, paths: set[str], port: int):
         self.app = app
+        self.allowed_hosts = {f"{HOST}:{port}"}
+        if port == 80:
+            self.allowed_hosts.add(HOST)
         self.origins = frozenset(origins)
         self.store = store
         self.paths = paths
@@ -42,7 +45,8 @@ class _BrowserGate:
 
         headers = Headers(scope=scope)
         origins = headers.getlist("origin")
-        if headers.getlist("host") != [f"{HOST}:{PORT}"] or len(origins) != 1 or origins[0] not in self.origins:
+        hosts = headers.getlist("host")
+        if len(hosts) != 1 or hosts[0] not in self.allowed_hosts or len(origins) != 1 or origins[0] not in self.origins:
             await _reply({"error": "Website origin or local address is not allowed"}, 403)(scope, receive, send)
             return
 
@@ -76,6 +80,7 @@ def create_app(
     origins: tuple[str, ...],
     store: PairingStore,
     *,
+    port: int = DEFAULT_PORT,
     desktop_sessions: DesktopSessions | None = None,
 ) -> ASGIApp:
     async def health(request: Request) -> JSONResponse:
@@ -134,7 +139,7 @@ def create_app(
         allow_headers=["Authorization", "Content-Type", "Mcp-Protocol-Version", "Mcp-Session-Id", "Last-Event-ID"],
         expose_headers=["Mcp-Session-Id", "WWW-Authenticate"],
     )
-    return _BrowserGate(cors, origins, store, {route.path for route in routes})
+    return _BrowserGate(cors, origins, store, {route.path for route in routes}, port)
 
 
 def serve(
@@ -144,9 +149,10 @@ def serve(
     origins = load_origins()
     if not origins:
         raise ValueError("No HTTPS origins configured in [web] allowed_origins")
-    app = create_app(origins, PairingStore(auth_database()))
+    port = sockets[0].getsockname()[1] if sockets else load_port()
+    app = create_app(origins, PairingStore(auth_database()), port=port)
     server = uvicorn.Server(uvicorn.Config(
-        app, host=HOST, port=PORT, proxy_headers=False, access_log=False, timeout_graceful_shutdown=5,
+        app, host=HOST, port=port, proxy_headers=False, access_log=False, timeout_graceful_shutdown=5,
     ))
 
     async def watch_stop() -> None:
