@@ -225,6 +225,7 @@ def removal_paths(home: Path) -> list[Path]:
     roaming, local = Path(os.environ["APPDATA"]), Path(os.environ["LOCALAPPDATA"])
     # Keep user preferences and setup backups; remove only generated client hints/logs.
     paths = [install.APPLICATION_PACKAGE_DST, local / NAME / "mcp-client.json", local / NAME / "setup.log",
+             local / NAME / "web",
              roaming / f"Autodesk/ApplicationPlugins/{NAME}",
              roaming / "Autodesk/ApplicationPlugins/3dsmax-mcp-codex", ROOT / f"{SKILL}.skill"]
     for base in (home, ROOT):

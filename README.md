@@ -64,6 +64,7 @@ Manual MCP client setup, building native bridges from source, and architecture d
 
 ## Documentation
 
+- [Windows 网页连接](docs/WEB.md) — local HTTP setup, pairing, supported modeling tools, Windows builds and smoke tests
 - [MX SDK Reference](docs/mx-sdk-reference.md) — full `sdk` collection, node, material, modifier, and track API
 - [Advanced Guide](docs/ADVANCED.md) — manual client setup, renderer presets, building from source, architecture
 - [Changelog](docs/CHANGELOG.md) — version history

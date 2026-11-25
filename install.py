@@ -22,7 +22,7 @@ import tempfile
 from pathlib import Path
 
 from maxmcp.opencode_config import resolve_opencode_config, update_opencode
-from maxmcp.user_config import TOOL_PROFILES, with_ini_value
+from maxmcp.user_config import TOOL_PROFILES, configured_value, with_ini_value
 
 ROOT = Path(__file__).resolve().parent
 # Installed from a wheel this file is `maxmcp/installer.py`, so ROOT is the package
@@ -396,6 +396,8 @@ def console_script_path() -> Path | None:
 def mcp_server_command(repo_dir: str) -> list[str]:
     """Return the launch command for checkout and wheel installs."""
     if IS_PACKAGED:
+        if sys.flags.isolated:
+            return [sys.executable, "-I", "-m", "maxmcp.server"]
         script = console_script_path()
         if script is not None:
             return [str(script)]
@@ -647,6 +649,11 @@ def parse_args() -> argparse.Namespace:
         choices=TOOL_PROFILES,
         help="Which tools MCP clients list; omit to choose interactively.",
     )
+    parser.add_argument(
+        "--package-staged",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     return parser.parse_args()
 
 
@@ -666,10 +673,19 @@ def main() -> int:
     else:
         print("\nNo 3ds Max installations detected (2023–2027).")
 
-    tool_profile = choose_tool_profile(args.tool_profile)
+    if args.package_staged and not IS_PACKAGED:
+        raise SystemExit("--package-staged requires the bundled installer.")
+    requested_profile = args.tool_profile
+    if args.package_staged and requested_profile is None:
+        requested_profile = configured_value("tool_profile", TOOL_PROFILES) or TOOL_PROFILES[0]
+    tool_profile = choose_tool_profile(requested_profile)
 
     deploy_config(tool_profile=tool_profile)
-    package_ok = deploy_application_package()
+    package_ok = args.package_staged or deploy_application_package()
+    if package_ok:
+        set_ini_value(CONFIG_DST, "web", "python_executable", sys.executable)
+        checkout = "" if IS_PACKAGED else str(ROOT)
+        set_ini_value(CONFIG_DST, "web", "python_project", checkout)
     fetch_max_packages([year for year in map(max_year_for, found) if year])
     install_skill(skip_skill=args.skip_skill)
     register_agents()

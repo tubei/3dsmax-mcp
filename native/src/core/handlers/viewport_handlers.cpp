@@ -1,5 +1,6 @@
 #include "mcp_bridge/native_handlers.h"
 #include "mcp_bridge/handler_helpers.h"
+#include "mcp_bridge/base64.h"
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/spatial_snapshot.h"
 #include "mcp_bridge/capture_region.h"
@@ -16,6 +17,7 @@
 #include <cctype>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <map>
 #include <memory>
@@ -1100,7 +1102,7 @@ static std::string SaveBitmapToTemp(Gdiplus::Bitmap* bmp, const wchar_t* filenam
 }
 
 // ── native:capture_viewport ─────────────────────────────────
-std::string NativeHandlers::CaptureViewportMainThread(const std::string& params) {
+std::string NativeHandlers::CaptureViewportMainThread(const std::string& params, bool inlinePng) {
     if (!McpHost::GdiPlusRuntime::EnsureStarted())
         throw std::runtime_error("GDI+ initialization failed");
 
@@ -1166,12 +1168,23 @@ std::string NativeHandlers::CaptureViewportMainThread(const std::string& params)
         throw std::runtime_error("Cannot save viewport PNG");
     auto size=fs::file_size(outputFile.Path(),fileError);
     if(fileError || !size) throw std::runtime_error("Viewport PNG is empty");
-    std::string path=WideToUtf8(outputFile.Path().c_str());
     int w = (int)outBmp->GetWidth();
     int h = (int)outBmp->GetHeight();
 
     json result;
-    result["file"] = path;
+    if (inlinePng) {
+        constexpr uintmax_t maxPngBytes = 6 * 1024 * 1024;
+        if (size > maxPngBytes) throw std::runtime_error("Viewport PNG exceeds the inline capture size limit");
+        std::ifstream input(outputFile.Path(), std::ios::binary);
+        std::string bytes(static_cast<size_t>(size), '\0');
+        if (!input.read(bytes.data(), static_cast<std::streamsize>(bytes.size())) ||
+            input.peek() != std::char_traits<char>::eof()) {
+            throw std::runtime_error("Cannot read viewport PNG");
+        }
+        result["png_base64"] = McpEncoding::EncodeBase64(bytes);
+    } else {
+        result["file"] = WideToUtf8(outputFile.Path().c_str());
+    }
     result["size_bytes"]=size;
     result["width"] = w;
     result["height"] = h;
@@ -1183,7 +1196,7 @@ std::string NativeHandlers::CaptureViewportMainThread(const std::string& params)
     result["occlusion_free"]=true;
     if(agent) result["agent_viewport"]=McpHost::AgentViewport::Snapshot();
     auto serialized=result.dump();
-    outputFile.Keep();
+    if (!inlinePng) outputFile.Keep();
     return serialized;
 }
 

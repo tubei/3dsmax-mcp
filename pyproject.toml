@@ -72,5 +72,5 @@ artifacts = ["maxmcp/inmax/site/cp*/**"]
 "skills/3dsmax-mcp-dev" = "maxmcp/skills/3dsmax-mcp-dev"
 
 [project.scripts]
-3dsmax-mcp = "maxmcp.server:main"
+3dsmax-mcp = "maxmcp.cli:main"
 3dsmax-mcp-install = "maxmcp.installer:main"
