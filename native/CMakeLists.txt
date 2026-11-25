@@ -185,7 +185,7 @@ target_link_libraries(mcp_bridge_settings INTERFACE
     comctl32.lib
 )
 if(MSVC)
-    target_compile_options(mcp_bridge_settings INTERFACE /W3 /MP /EHa)
+    target_compile_options(mcp_bridge_settings INTERFACE /W3 /MP /EHa /utf-8)
 endif()
 
 # The runtime library is a target property, not a usage requirement.
