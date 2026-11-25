@@ -50,6 +50,8 @@ pwsh -File packaging/windows/build.ps1 -DefaultOrigin 'https://app.example.com'
 
 打包脚本依次编译五个年份的原生插件和 Python 扩展，并将安装程序生成到 `dist`。只有单个年份 SDK 的开发机可以按高级指南先编译该年份，使用源码安装，然后运行实机测试。[单年份构建步骤](ADVANCED.md#building-the-native-bridge)
 
+如果当前这次构建已在 `build\windows-web\wheel` 生成 wheel，之后组装 Python 运行时或生成安装包失败，可以给原命令加上 `-ResumeFromWheel`。脚本会用该 wheel 重建运行时和安装包，复用已经编译好的插件。续跑时沿用原来的 `-DefaultOrigin` 和 `-InnoCompiler` 参数。修改插件或 Python 源码后应重新执行完整构建。
+
 装好后打开 Max，使用包含本仓库锁定依赖的 Python 运行下列测试。脚本从本机配置读取 HTTP 端口，也可用 `--port` 指定，通过命令行提示接收 Max 的一次性配对码。传入的 Origin 用于本机服务的来源校验。
 
 ```powershell
