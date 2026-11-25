@@ -1,1 +1,1 @@
-"""Browser-facing, scoped access to the local 3ds Max bridge."""
+"""Authenticated browser transport for the desktop 3ds Max MCP server."""

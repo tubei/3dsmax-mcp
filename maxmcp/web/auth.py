@@ -16,7 +16,7 @@ from pathlib import Path
 CODE_TTL_SECONDS = 300
 CODE_ATTEMPTS = 6
 _CODE = re.compile(r"[0-9]{6}")
-_TOKEN = re.compile(r"(?:v2\.)?[A-Za-z0-9_-]{43}")
+_TOKEN = re.compile(r"v2\.[A-Za-z0-9_-]{43}")
 _DEVICE = re.compile(r"[0-9a-f]{32}")
 _NONCE = re.compile(r"[0-9a-f]{64}")
 
@@ -85,10 +85,10 @@ class PairingStore:
             )
             return token
 
-    def authenticate(self, origin: str, token: str, desktop: bool = False) -> str | None:
+    def authenticate(self, origin: str, token: str) -> str | None:
         # Versioned tokens are hashed in full. Existing six-tool grants cannot
         # gain script access by altering their prefix or redeeming an old code.
-        if not _TOKEN.fullmatch(token) or (desktop and not token.startswith("v2.")):
+        if not _TOKEN.fullmatch(token):
             return None
         with self._connect() as db:
             row = db.execute(

@@ -20,8 +20,26 @@ from mcp.client.streamable_http import streamable_http_client
 
 
 BASE = "http://127.0.0.1:8766"
-SCENE_TOOLS = {"list_max_instances", "bind_scene", "query_scene", "capture_viewport",
-               "apply_scene_edits", "get_operation_status"}
+
+SCENE_PREVIEW = """
+if not mx.show(mx.tools.capture_viewport(source="active", max_width=960)):
+    raise RuntimeError("No viewport image was captured")
+result = {"name": str(rt.maxFileName) or "Untitled", "node_count": len(sdk.nodes)}
+"""
+
+TABLE_MEASUREMENTS = """
+unit = rt.units.decodeValue("1mm")
+result = {}
+for node in sdk.nodes:
+    box = rt.getAnimByHandle(node.handle)
+    low, high = node.bbox
+    result[node.name] = {
+        "handle": node.handle,
+        "parameters_mm": [box.width / unit, box.length / unit, box.height / unit],
+        "size_mm": [(high[i] - low[i]) / unit for i in range(3)],
+        "bottom_mm": [(low[0] + high[0]) / (2 * unit), (low[1] + high[1]) / (2 * unit), low[2] / unit],
+    }
+"""
 
 
 def require(condition, message):
@@ -115,54 +133,74 @@ async def read_stdio(args):
     return snapshot
 
 
-def table_parts(length):
+def table_parts(prefix, length):
     parts = {"Top": ([length, 600, 30], [0, 0, 720])}
     for x in (-1, 1):
         for y in (-1, 1):
             parts[f"Leg{x}_{y}"] = ([50, 50, 720], [x * (length / 2 - 35), y * 265, 0])
-    return parts
+    return {f"{prefix}_{name}": dimensions for name, dimensions in parts.items()}
 
 
-def verify_parts(scene, handles, length):
-    parts = table_parts(length)
-    nodes = {n["handle"]: n for n in scene["nodes"]}
-    require(scene["node_count"] == len(nodes) == 5, "Expected exactly five independently editable parts")
-    for name, handle in handles.items():
-        node = nodes[handle]
-        size, position = parts[name]
-        for field, expected in (("box_size_mm", size), ("size_mm", size), ("position_mm", position)):
+def verify_parts(nodes, parts):
+    require(set(nodes) == set(parts), "Expected exactly the named tabletop and four legs")
+    handles = {name: node["handle"] for name, node in nodes.items()}
+    require(len(set(handles.values())) == 5, "Expected five independently editable parts")
+    for name, (size, position) in parts.items():
+        node = nodes[name]
+        for field, expected in (("parameters_mm", size), ("size_mm", size), ("bottom_mm", position)):
             actual = node[field]
             require(len(actual) == 3 and all(math.isclose(x, y, abs_tol=0.1) for x, y in zip(actual, expected)),
                     f"{name} {field} was {actual}; expected {expected}")
+    return handles
 
 
-async def check_table(session, binding, before, check_undo):
-    require(before["node_count"] == 0, "Table test needs an empty scratch scene")
-    parts = table_parts(1200)
-    edits = [dict(op="create_box", name=name, size_mm=size, position_mm=pos)
-             for name, (size, pos) in parts.items()]
-    operation = uuid4().hex
-    args = dict(binding=binding, operation_id=operation, edits=edits)
-    created = await call(session, "apply_scene_edits", **args)
-    require(created["state"] == "succeeded", str(created))
-    require(await call(session, "apply_scene_edits", **args) == created, "Duplicate dispatch result changed")
-    scene = await call(session, "query_scene", binding=binding)
-    handles = {n["name"]: n["handle"] for n in scene["nodes"]}
-    require(set(handles) == set(parts), "Expected the named tabletop and four legs")
-    verify_parts(scene, handles, 1200)
+async def run_in_max(session, pid, code, *, image=False):
+    reply = await session.call_tool("run_python", {
+        "code": code, "where": "max", "expected_pid": pid, "timeout_s": 60,
+    })
+    payload = reply.structuredContent or {}
+    require(not reply.isError and payload.get("ok") is True, f"run_python failed: {payload.get('error') or reply.content}")
+    script = payload["result"]
+    require(script.get("ran_in") == "max", "Expected run_python to execute inside 3ds Max")
+    if image:
+        require(any(item.type == "image" and item.mimeType == "image/png" and item.data for item in reply.content),
+                "Expected viewport PNG bytes")
+    return script.get("result")
 
-    edits = [dict(op="update_box", handle=handles[name], size_mm=size, position_mm=pos)
-             for name, (size, pos) in table_parts(1600).items()]
-    operation = uuid4().hex
-    resized = await call(session, "apply_scene_edits", binding=binding, operation_id=operation, edits=edits)
-    require(resized["state"] == "succeeded", str(resized))
-    require(await call(session, "get_operation_status", binding=binding, operation_id=operation) == resized,
-            "Status and original result differ")
-    verify_parts(await call(session, "query_scene", binding=binding), handles, 1600)
-    print("Table passed: five editable parts, exact dimensions, leg movement, duplicate suppression and result readback.")
+
+async def check_table(session, pid, check_undo):
+    prefix = f"MCP_Smoke_{uuid4().hex[:8]}"
+    initial = table_parts(prefix, 1200)
+    resized = table_parts(prefix, 1600)
+    await run_in_max(session, pid, f"parts = {initial!r}\n" + """
+if len(sdk.nodes) or str(rt.maxFileName):
+    raise RuntimeError("Table test needs an empty, unsaved scratch scene")
+unit = rt.units.decodeValue("1mm")
+for name, (size, bottom) in parts.items():
+    width, length, height = [value * unit for value in size]
+    mx.box(name, width, length, height, pos=[value * unit for value in bottom], pos_mode="ground")
+""")
+    handles = verify_parts(await run_in_max(session, pid, TABLE_MEASUREMENTS), initial)
+
+    await run_in_max(session, pid, f"parts = {resized!r}\nhandles = {handles!r}\n" + """
+if {node.name: node.handle for node in sdk.nodes} != handles or str(rt.maxFileName):
+    raise RuntimeError("The scratch scene or table parts changed")
+unit = rt.units.decodeValue("1mm")
+for name, (size, bottom) in parts.items():
+    node = sdk.nodes[name]
+    if node.class_name.lower() != "box":
+        raise RuntimeError("Expected each part to remain a Box")
+    box = rt.getAnimByHandle(node.handle)
+    box.width, box.length, box.height = [value * unit for value in size]
+    node.pos = tuple(value * unit for value in bottom)
+""")
+    require(verify_parts(await run_in_max(session, pid, TABLE_MEASUREMENTS), resized) == handles,
+            "Expected the same table parts after resizing")
+    print("Table passed: five editable parts, exact dimensions, leg movement and result readback.")
     if check_undo:
         input("Use Undo once in 3ds Max, then press Enter here: ")
-        verify_parts(await call(session, "query_scene", binding=binding), handles, 1200)
+        require(verify_parts(await run_in_max(session, pid, TABLE_MEASUREMENTS), initial) == handles,
+                "Expected the same table parts after undo")
         print("One-step undo verified.")
 
 
@@ -180,31 +218,22 @@ async def smoke(args, code, stdio):
         client.headers["Authorization"] = "Bearer " + pair["token"]
         async with streamable_http_client(BASE + "/mcp", http_client=client) as (read, write, _):
             async with ClientSession(read, write) as session:
-                compare_desktop(await desktop_snapshot(session), stdio)
-        print("Standard /mcp matches stdio initialization, tools with schemas, prompts, resources and list_max_instances.")
-        if args.handshake_only:
-            return
-        async with streamable_http_client(BASE + "/scene/mcp", http_client=client) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                require(
-                    set(await catalog(session.list_tools, "tools", "name")) == SCENE_TOOLS,
-                    "Unexpected tool set at /scene/mcp",
-                )
-                windows = (await call(session, "list_max_instances"))["instances"]
+                snapshot = await desktop_snapshot(session)
+                compare_desktop(snapshot, stdio)
+                print("Standard /mcp matches stdio initialization, tools with schemas, prompts, resources and list_max_instances.")
+                if args.handshake_only:
+                    return
+                pids = [instance[0] for instance in snapshot["list_max_instances"]]
                 pid = args.pid
-                if pid is None and len(windows) == 1:
-                    pid = windows[0]["pid"]
-                require(pid in [w["pid"] for w in windows], f"Select an active Max with --pid. Found {windows}")
-                bound = await call(session, "bind_scene", pid=pid)
-                binding = bound["binding"]
-                scene = await call(session, "query_scene", binding=binding)
-                photo = await session.call_tool("capture_viewport", {"binding": binding})
-                require(not photo.isError and any(c.type == "image" and c.mimeType == "image/png" and c.data
-                                                   for c in photo.content), "Expected viewport PNG bytes")
-                print(f"Scene {bound['scene_name']!r}, PID {pid}, {scene['node_count']} nodes; viewport PNG received.")
+                if pid is None and len(pids) == 1:
+                    pid = pids[0]
+                require(pid in pids, f"Select an active Max with --pid. Found {pids}")
+                selected = await call(session, "select_max_instance", pid=pid)
+                require(selected and selected.get("ok") is True, f"Could not select Max PID {pid}: {selected}")
+                scene = await run_in_max(session, pid, SCENE_PREVIEW, image=True)
+                print(f"Scene {scene['name']!r}, PID {pid}, {scene['node_count']} nodes; viewport PNG received.")
                 if args.table:
-                    await check_table(session, binding, scene, args.check_undo)
+                    await check_table(session, pid, args.check_undo)
 
 
 def main():
@@ -214,9 +243,9 @@ def main():
     parser.add_argument("--profile", choices=("code", "full"), help="Stdio profile to compare with the running HTTP service")
     parser.add_argument("--stdio-python", help="Use the specified packaged Python executable for the stdio reference")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--handshake-only", action="store_true", help="Run standard /mcp and stdio parity without scene binding")
+    mode.add_argument("--handshake-only", action="store_true", help="Compare standard /mcp with stdio without reading the scene")
     mode.add_argument("--stdio-only", action="store_true", help="Validate the desktop reference without the HTTP service")
-    mode.add_argument("--table", action="store_true", help="Create and resize a table in an empty scratch scene")
+    mode.add_argument("--table", action="store_true", help="Create and resize a table in an empty, unsaved scratch scene")
     parser.add_argument("--check-undo", action="store_true", help="Prompt for Undo in Max and verify the result")
     args = parser.parse_args()
     if args.check_undo and not args.table:

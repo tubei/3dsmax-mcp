@@ -30,7 +30,6 @@ namespace NativeHandlers {
 
     // Preflighted multi-node mutations in one strict native undo hold.
     std::string ScenePatch(const std::string& params, MCPBridgeGUP* gup);
-    std::string WebScene(const std::string& params, MCPBridgeGUP* gup);
 
     // Deterministic scene-graph QA. Scan is read-only; fix has its own route so
     // dispatcher mutation/undo classification cannot be bypassed by payload.
@@ -98,7 +97,7 @@ namespace NativeHandlers {
     // Viewport capture
     std::string AgentViewportCommand(const std::string& params, MCPBridgeGUP* gup);
     // Main-thread implementations shared with the optional live SDK harness.
-    std::string CaptureViewportMainThread(const std::string& params, bool inlinePng = false);
+    std::string CaptureViewportMainThread(const std::string& params);
     std::string CaptureMultiViewMainThread(const std::string& params);
     std::string CaptureMultiView(const std::string& params, MCPBridgeGUP* gup);
     std::string CaptureViewport(const std::string& params, MCPBridgeGUP* gup);

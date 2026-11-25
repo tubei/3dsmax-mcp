@@ -111,7 +111,6 @@ set(MCP_CORE_SOURCES
     src/core/script_hold.cpp
     src/core/handlers/scene_handlers.cpp
     src/core/handlers/scene_patch_handlers.cpp
-    src/core/handlers/web_scene_handlers.cpp
     src/core/handlers/scene_qa_handlers.cpp
     src/core/handlers/object_handlers.cpp
     src/core/handlers/orientation_handlers.cpp

@@ -478,8 +478,6 @@ std::string CommandDispatcher::Dispatch(
             result = NativeHandlers::ResolveNodeRefs(command, gup);
         } else if (cmd_type == "native:scene_patch") {
             result = NativeHandlers::ScenePatch(command, gup);
-        } else if (cmd_type == "native:web_scene") {
-            result = NativeHandlers::WebScene(command, gup);
         } else if (cmd_type == "native:scene_qa_scan") {
             result = NativeHandlers::SceneQAScan(command, gup);
         } else if (cmd_type == "native:scene_qa_fix") {

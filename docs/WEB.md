@@ -16,7 +16,7 @@
 3. 在 Max 的自定义用户界面中找到 **MCP → MCP Web Connection** 动作，可绑定为工具栏按钮或快捷键。打开面板，查看本机服务状态和场景，生成六位配对码。
 4. 在已允许的网站点击连接，按 Chrome 提示授权本机访问，并输入配对码。新配对的网站可以调用与桌面端一样的脚本工具，以当前 Windows 用户身份执行脚本。同一配对码最多有六次尝试机会，有效期五分钟。需要切断浏览器授权时，在 Max 面板撤销配对。
 
-同一 Windows 用户的多个 Max 共用一个服务。固定端口已被占用时，面板会显示错误详情。端口可达只说明有进程监听。配对、身份验证、实例选择和场景绑定分别进行。
+同一 Windows 用户的多个 Max 共用一个服务。固定端口已被占用时，面板会显示错误详情。网页配对后，可在当前 MCP 会话中选择要操作的 Max 实例。
 
 ## 本机接口
 
@@ -28,7 +28,6 @@
 | `POST /pair` | 发送 JSON `{"code":"012345"}`，取得 `token`、`token_type`、`device_id`。凭证只对配对时的网站来源有效。 |
 | `GET /health?device_id=…&nonce=…` | 已配对设备可在发送长期凭证前验证服务。生成 32 字节随机数，转为小写十六进制 nonce。用 ASCII 字符串 `3dsmax-mcp:health-key:v1:` 拼接 token 后计算 SHA-256，以摘要字节为 HMAC 密钥，对原始随机字节计算 HMAC-SHA256。比较返回的十六进制 `proof`。请求中只携带设备 ID 和 nonce。 |
 | `/mcp` | 使用标准 Streamable HTTP 连接桌面 MCP 服务。每次请求带 `Authorization: Bearer <token>`，初始化后也带上服务器返回的 `Mcp-Session-Id`。 |
-| `/scene/mcp` | 提供场景绑定、操作编号和建模回执的兼容入口。同样要求配对。 |
 
 ### 桌面工具与会话
 
@@ -38,20 +37,7 @@
 
 桌面工具沿用 stdio 的返回格式和执行语义。例如直接截图工具可能返回 Windows 文件路径，`run_python` 可以通过 `mx.show` 返回图像。断线后应先核实已提交的写入，自动重发可能重复修改场景。
 
-### 原有六工具的兼容入口
-
-使用 `bind_scene`、`apply_scene_edits` 或 `get_operation_status` 的客户端请将地址改为 `/scene/mcp`。旧版配对凭证可继续用于此入口；要使用 `/mcp` 的桌面脚本权限，需要从 Max 生成新的配对码。以下工具及回执规则适用于 `/scene/mcp`。
-
-| 工具 | 用法 |
-| --- | --- |
-| `list_max_instances` | 列出可连接的 Max 进程。多个实例时让用户选择窗口。 |
-| `bind_scene` | 用 PID 绑定当前场景，取得当前设备专用的 `binding`。在对话中保存该值。切换文件、重置场景或重启 Max 后需重新绑定。 |
-| `query_scene` | 读取对象句柄、选择、世界包围盒、位置和尺寸。结果有数量上限，需检查 `truncated`。目标有歧义时，请用户在 Max 选中对象，再读取选择。 |
-| `capture_viewport` | 返回当前场景活动视口的 PNG 图像内容。 |
-| `apply_scene_edits` | 一次提交 1–128 个 `create_box` 或 `update_box` 编辑，成功时合并为一次 Max 撤销。用句柄更新对象。位置是世界坐标下包围盒底面中心，单位为毫米。写入的尺寸是 Box 自身的 X/Y/Z 尺寸，查询中的 `box_size_mm` 对应这些参数，`size_mm` 是世界包围盒尺寸。 |
-| `get_operation_status` | 按原 `binding` 和 `operation_id` 查询结果，适用于刷新、断线和服务重启。 |
-
-每次新写操作在首次发送前保存唯一的 `operation_id`、绑定和参数。重复提交相同内容会复用已有记录，同一编号提交不同内容会报错。修改工具返回 `running`、`succeeded`、`failed` 或 `unknown`。遇到 `unknown` 时查询原编号，本机会尝试读取 Max 回执。若 Max 已退出、场景已替换或回执已过期，则查询原场景并由用户核实。创建新编号会成为一次新的写入。
+从旧版六工具接口升级时，请在 Max 面板生成新的配对码，再连接 `/mcp`。
 
 ## 构建与验证
 
@@ -69,8 +55,8 @@ pwsh -File packaging/windows/build.ps1 -DefaultOrigin 'https://app.example.com'
 uv run --locked --no-install-project python packaging/windows/smoke_web.py --origin https://app.example.com
 ```
 
-默认先将 `/mcp` 与直接启动的 stdio 对比，检查初始化信息、完整工具定义、提示词、资源和实例查询结果。随后通过 `/scene/mcp` 验证绑定、场景读取和真实截图。只比较两种传输时可加 `--handshake-only`。要分别验收 `code` 和 `full`，先切换本机配置，再用相应的 `--profile code` 或 `--profile full` 执行一次。
+默认先将 `/mcp` 与直接启动的 stdio 对比，检查初始化信息、完整工具定义、提示词、资源和实例查询结果。随后在同一 `/mcp` 会话选择 Max 实例，通过 `run_python` 读取当前场景并检查视口截图。只比较两种传输时可加 `--handshake-only`。要分别验收 `code` 和 `full`，先切换本机配置，再用相应的 `--profile code` 或 `--profile full` 执行一次。
 
-若打开多个 Max，追加 `--pid <PID>`。在**空白测试场景**上追加 `--table --check-undo`，脚本会创建一张五部件桌子，重复同一请求以验证去重，把桌子从 1200 mm 加长到 1600 mm，检查腿的位置和所有尺寸，再提示在 Max 中撤销一次并验证还原。
+若打开多个 Max，追加 `--pid <PID>`。在**尚未保存的空白测试场景**上追加 `--table --check-undo`，脚本会创建一张五部件桌子，把桌子从 1200 mm 加长到 1600 mm，检查腿的位置和所有尺寸，再提示在 Max 中撤销一次并验证还原。
 
-发布时应按年份分别记录构建与运行结果。另需在 Windows 上检查双实例同时启动、最后一个实例退出、端口被占用、写入前切换文件和撤销配对，以及使用既有桌面配置进行 stdio 回归。
+发布时应按年份分别记录构建与运行结果。另需在 Windows 上检查双实例同时启动、最后一个实例退出、端口被占用、多会话分别选择实例和撤销配对，以及使用既有桌面配置进行 stdio 回归。

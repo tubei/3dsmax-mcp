@@ -1,7 +1,6 @@
 #include "mcp_bridge/native_handlers.h"
 #include "mcp_bridge/core_bridge.h"
 #include "mcp_bridge/handler_helpers.h"
-#include "mcp_bridge/base64.h"
 
 #include <hold.h>
 #include <iepoly.h>
@@ -349,6 +348,30 @@ std::string NativeHandlers::MeshScript(const std::string& params, MCPBridgeGUP* 
 // changes and no undo record is made.
 namespace {
 
+std::string Base64(const std::string& bytes) {
+    static const char* kAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    out.reserve((bytes.size() + 2) / 3 * 4);
+    size_t i = 0;
+    for (; i + 2 < bytes.size(); i += 3) {
+        const uint32_t n = (uint32_t(uint8_t(bytes[i])) << 16) | (uint32_t(uint8_t(bytes[i + 1])) << 8) |
+                           uint8_t(bytes[i + 2]);
+        out += kAlphabet[n >> 18];
+        out += kAlphabet[(n >> 12) & 63];
+        out += kAlphabet[(n >> 6) & 63];
+        out += kAlphabet[n & 63];
+    }
+    if (i < bytes.size()) {
+        const bool two = i + 1 < bytes.size();
+        const uint32_t n = (uint32_t(uint8_t(bytes[i])) << 16) | (two ? uint32_t(uint8_t(bytes[i + 1])) << 8 : 0);
+        out += kAlphabet[n >> 18];
+        out += kAlphabet[(n >> 12) & 63];
+        out += two ? kAlphabet[(n >> 6) & 63] : '=';
+        out += '=';
+    }
+    return out;
+}
+
 // node.modifiers counts the modifiers of every derived object on the node,
 // world-space ones included.
 int ModifierCount(INode* node) {
@@ -443,7 +466,7 @@ std::string NativeHandlers::GeometrySnapshot(const std::string& params, MCPBridg
         const Matrix3 tm = node->GetObjTMAfterWSM(t);
         std::string out;
         out.reserve(64 + static_cast<size_t>(nv) * 40 + static_cast<size_t>(nf) * 24);
-        out += "NAME|" + McpEncoding::EncodeBase64(WideToUtf8(node->GetName())) + "\n";
+        out += "NAME|" + Base64(WideToUtf8(node->GetName())) + "\n";
         out += "META|" + std::to_string(NodeHandle(node)) + "|" + std::to_string(nv) + "|" + std::to_string(nf) +
                "|" + std::to_string(ModifierCount(node)) + "|" + std::to_string(t) + "\n";
         char line[128];

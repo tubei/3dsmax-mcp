@@ -16,7 +16,6 @@ from maxmcp.cli import main
 from maxmcp.web.auth import PairingStore
 from maxmcp.web.config import auth_database, load_origins
 from maxmcp.web.http import HOST, PORT, create_app
-from maxmcp.web.schema import box_edits_adapter
 
 
 SITE = "https://product.example"
@@ -36,23 +35,6 @@ class WebCliTests(unittest.TestCase):
             self.assertIsNone(main([]))
         desktop.main.assert_called_once_with()
 
-    def test_box_edit_constraints(self):
-        create = {"op": "create_box", "name": "Box", "size_mm": [12, 9, 4], "position_mm": [0, 0, 0]}
-        update = {"op": "update_box", "handle": 42, "position_mm": [0, -20, 1]}
-        self.assertEqual(len(box_edits_adapter.validate_python([create, update])), 2)
-        for edit in (
-            {**create, "name": " "},
-            {**create, "name": "盒" * 43},
-            {**create, "name": "A\0B"},
-            {**create, "size_mm": [True, 1, 1]},
-            {**create, "size_mm": [float("inf"), 1, 1]},
-            {**update, "handle": True},
-            {**update, "position_mm": None},
-            {"op": "update_box", "handle": 42},
-        ):
-            with self.subTest(edit=edit), self.assertRaises(ValueError):
-                box_edits_adapter.validate_python([edit])
-
 
 class WebHttpTests(unittest.TestCase):
     def setUp(self):
@@ -63,7 +45,7 @@ class WebHttpTests(unittest.TestCase):
         self.addCleanup(logging.disable, logging.root.manager.disable)
         logging.disable(logging.INFO)
         self.client = self.enterContext(TestClient(
-            create_app((SITE, OTHER_SITE), self.store, _TestOperations),
+            create_app((SITE, OTHER_SITE), self.store),
             base_url=f"http://{HOST}:{PORT}",
         ))
 
@@ -144,7 +126,7 @@ class WebHttpTests(unittest.TestCase):
         self.store.revoke_all()
         self.assertEqual(self.client.get("/health", params=query, headers={"Origin": SITE}).status_code, 401)
 
-    def test_legacy_credentials_keep_their_original_permissions(self):
+    def test_legacy_credentials_cannot_open_desktop_sessions(self):
         token = "a" * 43
         # Recreate the grants and outstanding code of the previous six-tool release.
         with closing(sqlite3.connect(self.store.path)) as db, db:
@@ -158,68 +140,29 @@ class WebHttpTests(unittest.TestCase):
         self.assertIsNone(reopen.redeem(SITE, "987654"))
         standard = self.client.post("/mcp", headers=headers)
         self.assertEqual(standard.status_code, 401, standard.text)
-        scene = self.client.post("/scene/mcp", headers=headers, json={
-            "jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual(scene.status_code, 200, scene.text)
-        self.assertIn("apply_scene_edits", {t["name"] for t in scene.json()["result"]["tools"]})
 
-    def test_both_endpoints_require_pairing_and_accept_session_headers(self):
-        for endpoint in ("/mcp", "/scene/mcp"):
-            headers = {"Origin": SITE}
-            self.assertEqual(self.client.post(endpoint, headers=headers).status_code, 401)
-            preflight = self.client.options(endpoint, headers={**headers,
-                "Access-Control-Request-Method": "DELETE",
-                "Access-Control-Request-Headers": "authorization,mcp-session-id,mcp-protocol-version"})
-            self.assertEqual(preflight.status_code, 200, preflight.text)
-
-    def test_scene_endpoint_keeps_the_scoped_tools(self):
-        preflight = self.client.options("/scene/mcp", headers={
-            "Origin": SITE,
-            "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "authorization, content-type, mcp-protocol-version",
+    def test_mcp_requires_pairing_and_accepts_session_headers(self):
+        headers = {"Origin": SITE}
+        self.assertEqual(self.client.post("/mcp", headers=headers).status_code, 401)
+        preflight = self.client.options("/mcp", headers={
+            **headers,
+            "Access-Control-Request-Method": "DELETE",
+            "Access-Control-Request-Headers": "authorization,mcp-session-id,mcp-protocol-version",
         })
         self.assertEqual(preflight.status_code, 200, preflight.text)
         self.assertEqual(preflight.headers["Access-Control-Allow-Origin"], SITE)
+
+    def test_removed_scene_endpoint_returns_not_found(self):
         token = self.store.redeem(SITE, self.store.issue_code())
-        headers = {
-            "Origin": SITE,
-            "Authorization": "Bearer " + token,
-            "Accept": "application/json, text/event-stream",
+        headers = {"Origin": SITE, "Authorization": f"Bearer {token}"}
+        requests = {
+            "GET": {"headers": {**headers, "Accept": "application/json"}},
+            "POST": {"headers": {**headers, "Accept": "application/json, text/event-stream"},
+                     "json": {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}},
+            "DELETE": {"headers": headers},
+            "OPTIONS": {"headers": {"Origin": SITE, "Access-Control-Request-Method": "POST"}},
         }
-        initialized = self.client.post("/scene/mcp", headers=headers, json={
-            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-                "protocolVersion": "2025-11-25", "capabilities": {},
-                "clientInfo": {"name": "test", "version": "1"},
-            },
-        })
-        self.assertEqual(initialized.status_code, 200, initialized.text)
-        response = self.client.post("/scene/mcp", headers=headers, json={
-            "jsonrpc": "2.0", "id": 2, "method": "tools/list",
-        })
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual({item["name"] for item in response.json()["result"]["tools"]}, {
-            "list_max_instances", "bind_scene", "query_scene", "capture_viewport",
-            "apply_scene_edits", "get_operation_status",
-        })
-        edit_schema = next(item["inputSchema"] for item in response.json()["result"]["tools"]
-                           if item["name"] == "apply_scene_edits")
-        self.assertEqual(
-            set(edit_schema["properties"]["edits"]["items"]["discriminator"]["mapping"]),
-            {"create_box", "update_box"},
-        )
-        bound = self.client.post("/scene/mcp", headers=headers, json={
-            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
-            "params": {"name": "bind_scene", "arguments": {"pid": 123}},
-        })
-        self.assertEqual(bound.status_code, 200, bound.text)
-        self.assertEqual(bound.json()["result"]["structuredContent"], {
-            "binding": f"{self.store.authenticate(SITE, token)}:123",
-        })
-
-
-class _TestOperations:
-    def __init__(self, device_id):
-        self.device_id = device_id
-
-    def bind(self, pid):
-        return {"binding": f"{self.device_id}:{pid}"}
+        for method, kwargs in requests.items():
+            with self.subTest(method=method):
+                response = self.client.request(method, "/scene/mcp", **kwargs)
+                self.assertEqual(response.status_code, 404, response.text)

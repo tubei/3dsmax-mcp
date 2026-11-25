@@ -94,7 +94,6 @@ JournalNodeCallback g_callback;
 void Register() {
     if (!g_resetNotifications) {
         RegisterNotification(SceneReplaced, nullptr, NOTIFY_SYSTEM_POST_RESET);
-        RegisterNotification(SceneReplaced, nullptr, NOTIFY_SYSTEM_POST_NEW);
         RegisterNotification(SceneReplaced, nullptr, NOTIFY_FILE_POST_OPEN);
         g_resetNotifications = true;
     }
@@ -107,7 +106,6 @@ void Register() {
 void Unregister() {
     if (g_resetNotifications) {
         UnRegisterNotification(SceneReplaced, nullptr, NOTIFY_SYSTEM_POST_RESET);
-        UnRegisterNotification(SceneReplaced, nullptr, NOTIFY_SYSTEM_POST_NEW);
         UnRegisterNotification(SceneReplaced, nullptr, NOTIFY_FILE_POST_OPEN);
         g_resetNotifications = false;
     }
