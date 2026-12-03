@@ -2,6 +2,12 @@
 
 本指南从源码生成 `dist\3dsmax-mcp-<版本>-Web-Setup.exe`。完整安装包支持 **3ds Max 2023–2027**，包含五个年份的原生插件、Python 扩展、MCP 服务和安装向导。编译使用 **Windows x64**。可以在 Mac 上开发，然后把源码传到 Windows 构建。工具已装好的机器可以直接从第 2 节开始。
 
+## 一键构建
+
+按第 1 节安装工具和五套 SDK 后，在 Windows 上解压完整源码，双击根目录的 [build-windows.cmd](../build-windows.cmd)。脚本先查找 PowerShell、uv、CMake 和 Inno Setup，再调用项目的完整构建流程，重建 `build\windows-web` 目录。成功后自动打开 `dist` 文件夹，失败时窗口会停留在报错处。
+
+右键选择“编辑”即可调整脚本开头的两项设置。`INNO_COMPILER` 留空时依次查找 Inno Setup 7 和 6，也可填写 `ISCC.exe` 的完整路径。`DEFAULT_ORIGIN` 留空时保留 INI 模板的全部来源，填写单个来源时会覆盖模板名单。需要复用已有 wheel 时请按第 4 节操作。
+
 ## 1. 下载并安装工具
 
 | 工具 | 安装时如何选择 | 官方下载 |
