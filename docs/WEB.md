@@ -6,8 +6,8 @@
 
 1. 关闭 3ds Max，运行本 fork 构建的 Windows Setup。先选工具模式，再勾选要注册的桌面客户端。
 
-   - **Code** 通过 Python 调用工具，**Full** 在客户端直接列出每个工具。默认的 **Keep my current setting** 沿用当前 Windows 用户的配置，首次安装使用 Code。此设置同时作用于网页和桌面客户端。
-   - 客户端可多选。只用网页时可以取消全部勾选。重装时取消某项会跳过该客户端，已有注册会保留。Claude Code 和 Codex 需要各自的 CLI 已在当前用户的 PATH 中。
+   - 安装和升级时默认选中 **Code**，通过 Python 调用工具。选择 **Full** 可在客户端直接列出每个工具。选择 **Keep my current setting** 可沿用当前 Windows 用户的配置。此设置同时作用于网页和桌面客户端。
+   - 每次安装默认勾选全部六个客户端。只用网页时可以取消全部勾选。重装时取消某项会跳过该客户端，已有注册会保留。Claude Code 和 Codex 需要各自的 CLI 已在当前用户的 PATH 中。
 2. 在 `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini` 的 `[web]` 段配置允许访问的网站和本机 HTTP 端口。每项填写浏览器地址栏中的协议、主机和必要的端口。用逗号分隔多个来源。网站使用 HTTPS，本地开发网页可使用显式配置的回环 HTTP 地址，例如 `localhost`、`127.0.0.1` 或 `[::1]`。
 
    ```ini

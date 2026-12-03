@@ -106,7 +106,7 @@ pwsh -File .\packaging\windows\build.ps1 -ResumeFromWheel -InnoCompiler $inno
 
 ## 5. 安装后验证
 
-关闭所有 3ds Max 实例，运行刚生成的 EXE。向导中选择 **Code** 或 **Full**，再勾选要配置的桌面客户端。只用网页时可取消全部客户端勾选。安装完成后，以日常使用的 Windows 账号打开 3ds Max，查看 **MCP → MCP Web Connection** 面板中的服务地址和状态。
+关闭所有 3ds Max 实例，运行刚生成的 EXE。首次安装和覆盖安装都默认选中 **Code** 和全部六个客户端。要保留已有工具模式，可选 **Keep my current setting**。只用网页时可取消全部客户端勾选。安装完成后，以日常使用的 Windows 账号打开 3ds Max，查看 **MCP → MCP Web Connection** 面板中的服务地址和状态。
 
 在同一台 Windows 上用下面的命令检查默认配置。如果改过端口或来源，替换为安装后实际使用的值。返回 HTTP 200 且 JSON 包含 `"service":"3dsmax-mcp"`，表示服务已启动并接受该来源。浏览器地址栏直接打开 `/health` 通常缺少 `Origin`，会收到 403。
 

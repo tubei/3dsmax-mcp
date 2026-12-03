@@ -5,6 +5,7 @@ AppName=3dsmax-mcp
 AppVersion={#Version}
 DefaultDirName={autopf}\3dsmax-mcp
 DisableDirPage=yes
+UsePreviousTasks=no
 PrivilegesRequired=admin
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -52,12 +53,10 @@ begin
   ProfilePage.Add('Full - list every tool directly');
   ProfilePage.Add('Keep my current setting (Code on first install)');
   Profile := ExpandConstant('{param:TOOLPROFILE|}');
-  if Profile = 'code' then
-    ProfilePage.SelectedValueIndex := 0
-  else if Profile = 'full' then
+  if Profile = 'full' then
     ProfilePage.SelectedValueIndex := 1
   else
-    ProfilePage.SelectedValueIndex := 2;
+    ProfilePage.SelectedValueIndex := 0;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

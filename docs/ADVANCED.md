@@ -118,7 +118,7 @@ The default above is the **code** profile. The **full** profile lists every tool
 
 Figures are approximate, with the default `hybrid` tool docs. Other models' tokenizers count differently.
 
-The installer saves the choice as `[mcp] tool_profile` in `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini`. Windows Web Setup defaults to **Keep my current setting**, which uses Code on a fresh install. You can select Code or Full explicitly. For unattended installs, use `/TOOLPROFILE=code` or `/TOOLPROFILE=full`. For example, `/TOOLPROFILE=full /TASKS="claude_code,codex"` selects Full and registers only Claude Code and Codex. `MCP_TOOL_PROFILE` (or `THREEDSMAX_MCP_TOOL_PROFILE`) overrides the setting for one launch:
+The installer saves the choice as `[mcp] tool_profile` in `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini`. Windows Web Setup preselects **Code** and all six clients on both fresh installs and upgrades. Choose **Keep my current setting** to preserve an existing profile. For unattended installs, use `/TOOLPROFILE=code` or `/TOOLPROFILE=full`. For example, `/TOOLPROFILE=full /TASKS="claude_code,codex"` selects Full and registers only Claude Code and Codex. `MCP_TOOL_PROFILE` (or `THREEDSMAX_MCP_TOOL_PROFILE`) overrides the setting for one launch:
 
 ```powershell
 $env:MCP_TOOL_PROFILE = "full"
