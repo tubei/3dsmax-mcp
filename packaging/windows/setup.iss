@@ -15,14 +15,19 @@ OutputBaseFilename=3dsmax-mcp-{#Version}-Web-Setup
 SolidCompression=yes
 Compression=lzma2
 
+[Languages]
+; Bundled from jrsoftware/issrc (is-7_1_1) for compilers without a Chinese translation.
+Name: "zhCN"; MessagesFile: "inno\ChineseSimplified.isl"
+
 [Messages]
-WizardSelectTasks=Desktop MCP clients
-SelectTasksDesc=Which desktop clients should Setup configure?
-SelectTasksLabel2=Select the clients you use. For browser access only, clear all selections.
+WizardSelectTasks=选择桌面客户端
+SelectTasksDesc=要为哪些桌面客户端配置 MCP？
+SelectTasksLabel2=请勾选您使用的客户端。如果只通过网页连接，请取消所有勾选。
+ReadyMemoTasks=要配置的桌面客户端：
 
 [Tasks]
-Name: "claude_code"; Description: "Claude Code (requires the claude CLI on PATH)"
-Name: "codex"; Description: "Codex (requires the codex CLI on PATH)"
+Name: "claude_code"; Description: "Claude Code（需将 claude 命令加入 PATH）"
+Name: "codex"; Description: "Codex（需将 codex 命令加入 PATH）"
 Name: "claude_desktop"; Description: "Claude Desktop"
 Name: "cursor"; Description: "Cursor"
 Name: "antigravity"; Description: "Antigravity"
@@ -46,12 +51,12 @@ procedure InitializeWizard();
 var
   Profile: String;
 begin
-  ProfilePage := CreateInputOptionPage(wpWelcome, 'MCP tool profile',
-    'Which tools should MCP clients list?',
-    'This setting applies to desktop clients and browser connections.', True, False);
-  ProfilePage.Add('Code - run Python scripts and select a 3ds Max instance');
-  ProfilePage.Add('Full - list every tool directly');
-  ProfilePage.Add('Keep my current setting (Code on first install)');
+  ProfilePage := CreateInputOptionPage(wpWelcome, '选择 MCP 工具模式',
+    '您希望在 MCP 客户端中显示哪些工具？',
+    '此设置同时适用于桌面客户端和网页连接。', True, False);
+  ProfilePage.Add('代码模式（Code）— 运行 Python 脚本，选择 3ds Max 实例');
+  ProfilePage.Add('完整模式（Full）— 直接列出所有工具');
+  ProfilePage.Add('保留当前设置（首次安装时使用代码模式）');
   Profile := ExpandConstant('{param:TOOLPROFILE|}');
   if Profile = 'full' then
     ProfilePage.SelectedValueIndex := 1
@@ -76,9 +81,9 @@ begin
     end;
     if not ExecAsOriginalUser(ExpandConstant('{app}\runtime\python.exe'), Params, '',
         SW_HIDE, ewWaitUntilTerminated, Code) then
-      RaiseException('Could not start per-user 3dsmax-mcp setup. Windows error ' + IntToStr(Code));
+      RaiseException('无法启动当前用户的 3dsmax-mcp 配置程序。Windows 错误代码为 ' + IntToStr(Code) + '。');
     if Code <> 0 then
-      RaiseException('Per-user 3dsmax-mcp setup failed (exit ' + IntToStr(Code) + ').');
+      RaiseException('为当前用户配置 3dsmax-mcp 失败，退出代码为 ' + IntToStr(Code) + '。');
   end;
 end;
 
@@ -150,11 +155,11 @@ var
 begin
   Profile := ExpandConstant('{param:TOOLPROFILE|}');
   if (Profile <> '') and (Profile <> 'code') and (Profile <> 'full') then
-    Result := 'Tool profile must be code or full.'
+    Result := '工具模式参数 /TOOLPROFILE 只能设为 code 或 full。'
   else if ProductRunning() then
-    Result := 'Close 3ds Max before installing or upgrading 3dsmax-mcp.'
+    Result := '安装或升级 3dsmax-mcp 前，请先关闭所有 3ds Max 窗口。'
   else if not WaitForWebService() then
-    Result := 'The 3dsmax-mcp web service is still active. Retry after it exits.'
+    Result := '3dsmax-mcp 网页服务仍在运行，请等服务退出后重试。'
   else
     Result := '';
 end;
@@ -163,11 +168,11 @@ function InitializeUninstall(): Boolean;
 begin
   Result := not ProductRunning();
   if not Result then
-    MsgBox('Close 3ds Max before uninstalling 3dsmax-mcp.', mbError, MB_OK)
+    MsgBox('卸载 3dsmax-mcp 前，请先关闭所有 3ds Max 窗口。', mbError, MB_OK)
   else
   begin
     Result := WaitForWebService();
     if not Result then
-      MsgBox('The 3dsmax-mcp web service is still active. Retry after it exits.', mbError, MB_OK);
+      MsgBox('3dsmax-mcp 网页服务仍在运行，请等服务退出后重试。', mbError, MB_OK);
   end;
 end;

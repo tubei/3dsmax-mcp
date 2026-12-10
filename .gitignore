@@ -61,3 +61,4 @@ native/generated/
 # Batch files are personal build and deploy shortcuts. install.py is the user-facing
 # installer, and docs/ADVANCED.md gives the CMake commands for a build.
 *.bat
+.idea
