@@ -123,7 +123,7 @@ def process_start_time(pid: int) -> int | None:
     handle = None
     try:
         handle, _err = _open_process(pid)
-        if handle is None or _exit_status(handle)[0] is False:
+        if handle is None or _exit_status(handle)[0] is not True:
             return None
         times = [wintypes.FILETIME() for _ in range(4)]
         if not _kernel32.GetProcessTimes(handle, *(ctypes.byref(t) for t in times)):

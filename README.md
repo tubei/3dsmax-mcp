@@ -9,7 +9,7 @@
 
 This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](https://modelcontextprotocol.io).
 
-**Current release: 2.0.1** — see [CHANGELOG.md](docs/CHANGELOG.md).
+**2.1.0 in development** · [Changes](docs/CHANGELOG.md) · [Windows Web build and verification](docs/WINDOWS_BUILD.md)
 
 ## Features
 
@@ -64,6 +64,8 @@ Manual MCP client setup, building native bridges from source, and architecture d
 
 ## Documentation
 
+- [Windows 编译与打包](docs/WINDOWS_BUILD.md) — tool downloads, SDK setup and building the Windows installer from source
+- [Windows 网页连接](docs/WEB.md) — local HTTP setup, browser access and smoke tests
 - [MX SDK Reference](docs/mx-sdk-reference.md) — full `sdk` collection, node, material, modifier, and track API
 - [Advanced Guide](docs/ADVANCED.md) — manual client setup, renderer presets, building from source, architecture
 - [Changelog](docs/CHANGELOG.md) — version history

@@ -2,7 +2,15 @@
 
 All notable changes to this project are documented here.
 
-## [Unreleased]
+## [2.1.0] — Unreleased
+
+### Multi-instance routing
+
+- PID-only selection remains supported. Clients can also pass `expected_instance_key` from the instance list. Selected processes are checked against the actual pipe server and creation time on every dispatch.
+- All tool profiles expose routing arguments and supported `expected_pid` guards. Scripts cannot select or release an instance through `mx.tools` or `mx.call`.
+- An unreadable reply after dispatch leaves the outcome unknown. Automatic Python fallback is allowed when initialization fails before the user script starts.
+- Nested script errors retain the underlying tool code and dispatch details. A later failure cannot authorize automatic replay of earlier modeling steps.
+- Cosmos reports selection restoration failures separately and preserves the import outcome and its replay warning.
 
 ### Added
 

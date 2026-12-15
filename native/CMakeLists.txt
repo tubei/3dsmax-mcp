@@ -185,7 +185,7 @@ target_link_libraries(mcp_bridge_settings INTERFACE
     comctl32.lib
 )
 if(MSVC)
-    target_compile_options(mcp_bridge_settings INTERFACE /W3 /MP /EHa)
+    target_compile_options(mcp_bridge_settings INTERFACE /W3 /MP /EHa /utf-8)
 endif()
 
 # The runtime library is a target property, not a usage requirement.
@@ -313,7 +313,7 @@ if(MCP_MX_PYTHON)
         find_program(MCP_UV_EXECUTABLE uv)
         if(MCP_UV_EXECUTABLE)
             execute_process(
-                COMMAND "${MCP_UV_EXECUTABLE}" python find --no-project --managed-python ${MCP_MX_PYTHON_VERSION}
+                COMMAND "${MCP_UV_EXECUTABLE}" python find --system --no-project --managed-python ${MCP_MX_PYTHON_VERSION}
                 OUTPUT_VARIABLE MCP_MX_UV_PYTHON OUTPUT_STRIP_TRAILING_WHITESPACE
                 ERROR_QUIET RESULT_VARIABLE MCP_MX_UV_RESULT)
             if(MCP_MX_UV_RESULT EQUAL 0 AND EXISTS "${MCP_MX_UV_PYTHON}")

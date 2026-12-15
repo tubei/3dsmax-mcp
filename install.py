@@ -22,7 +22,10 @@ import tempfile
 from pathlib import Path
 
 from maxmcp.opencode_config import resolve_opencode_config, update_opencode
-from maxmcp.user_config import TOOL_PROFILES, with_ini_value
+from maxmcp.user_config import TOOL_PROFILES, configured_value, with_ini_value
+
+CLI_CLIENTS = {"claude_code": "claude", "codex": "codex"}
+CLIENTS = frozenset((*CLI_CLIENTS, "claude_desktop", "antigravity", "cursor", "opencode"))
 
 ROOT = Path(__file__).resolve().parent
 # Installed from a wheel this file is `maxmcp/installer.py`, so ROOT is the package
@@ -396,6 +399,8 @@ def console_script_path() -> Path | None:
 def mcp_server_command(repo_dir: str) -> list[str]:
     """Return the launch command for checkout and wheel installs."""
     if IS_PACKAGED:
+        if sys.flags.isolated:
+            return [sys.executable, "-I", "-m", "maxmcp.server"]
         script = console_script_path()
         if script is not None:
             return [str(script)]
@@ -460,14 +465,14 @@ def _claude_desktop_label(config_path: Path) -> str:
     return "Claude Desktop"
 
 
-def app_mcp_config_paths() -> list[tuple[str, Path]]:
-    targets = [(_claude_desktop_label(path), path) for path in claude_desktop_config_paths()]
-    targets.extend(
-        [
-            ("Antigravity", Path.home() / ".gemini" / "config" / "mcp_config.json"),
-            ("Cursor", Path.home() / ".cursor" / "mcp.json"),
-        ]
-    )
+def app_mcp_config_paths(clients: frozenset[str] = CLIENTS) -> list[tuple[str, Path]]:
+    targets: list[tuple[str, Path]] = []
+    if "claude_desktop" in clients:
+        targets.extend((_claude_desktop_label(path), path) for path in claude_desktop_config_paths())
+    if "antigravity" in clients:
+        targets.append(("Antigravity", Path.home() / ".gemini" / "config" / "mcp_config.json"))
+    if "cursor" in clients:
+        targets.append(("Cursor", Path.home() / ".cursor" / "mcp.json"))
     return targets
 
 
@@ -480,9 +485,9 @@ def warn_if_uv_missing() -> None:
     print("  If uv is already installed, add your Python Scripts folder to PATH.")
 
 
-def register_app_mcp_configs(repo_dir: str) -> None:
+def register_app_mcp_configs(repo_dir: str, clients: frozenset[str] = CLIENTS) -> None:
     entry = mcp_server_entry(repo_dir)
-    for label, config_path in app_mcp_config_paths():
+    for label, config_path in app_mcp_config_paths(clients):
         try:
             config_path.parent.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -509,7 +514,8 @@ def register_app_mcp_configs(repo_dir: str) -> None:
             print(f"  SKIP: {label} ({config_path}: {exc})")
             continue
         print(f"  OK: {label} ({config_path})")
-    register_opencode(repo_dir)
+    if "opencode" in clients:
+        register_opencode(repo_dir)
 
 
 def replace_file(path: Path, content: bytes) -> None:
@@ -586,17 +592,28 @@ def claude_user_env() -> dict[str, str]:
     return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
 
 
-def register_agents() -> bool:
+def register_agents(clients: frozenset[str] | None = None) -> bool:
     print("\n[4/4] Agent registration")
+    if clients is not None and not clients:
+        print("  SKIP (no clients selected)")
+        return True
+
     dir_str = str(ROOT)
     server_command = mcp_server_command(dir_str)
 
     agents = []
-    for name in ["claude", "codex"]:
+    selected = CLIENTS if clients is None else clients
+    for client, name in CLI_CLIENTS.items():
+        if client not in selected:
+            continue
         if shutil.which(name):
             agents.append(name)
+        elif clients is not None:
+            manual = agent_registration_command(name, server_command)
+            print(f"  SKIP: {name} (not on PATH)")
+            print(f"    Run manually: {subprocess.list2cmdline(manual or [])}")
 
-    if not agents:
+    if clients is None and not agents:
         print("  No agents found on PATH (claude, codex)")
         print("  Manual registration:")
         manual = agent_registration_command("claude", server_command)
@@ -628,10 +645,20 @@ def register_agents() -> bool:
         else:
             print(f"  OK: {agent}")
 
-    if not IS_PACKAGED:
+    if not IS_PACKAGED and selected.intersection({"claude_desktop", "cursor"}):
         warn_if_uv_missing()
-    register_app_mcp_configs(dir_str)
+    register_app_mcp_configs(dir_str, selected)
     return True
+
+
+def parse_clients(value: str) -> frozenset[str]:
+    if value == "none":
+        return frozenset()
+    clients = frozenset(client.strip() for client in value.split(","))
+    if not clients.issubset(CLIENTS):
+        allowed = ", ".join(sorted(CLIENTS))
+        raise argparse.ArgumentTypeError(f"invalid client selection; use none or a comma-separated list of {allowed}")
+    return clients
 
 
 def parse_args() -> argparse.Namespace:
@@ -646,6 +673,16 @@ def parse_args() -> argparse.Namespace:
         "--tool-profile",
         choices=TOOL_PROFILES,
         help="Which tools MCP clients list; omit to choose interactively.",
+    )
+    parser.add_argument(
+        "--clients",
+        type=parse_clients,
+        help="Comma-separated clients to configure, or none. Omit to use automatic registration.",
+    )
+    parser.add_argument(
+        "--package-staged",
+        action="store_true",
+        help=argparse.SUPPRESS,
     )
     return parser.parse_args()
 
@@ -666,13 +703,22 @@ def main() -> int:
     else:
         print("\nNo 3ds Max installations detected (2023–2027).")
 
-    tool_profile = choose_tool_profile(args.tool_profile)
+    if args.package_staged and not IS_PACKAGED:
+        raise SystemExit("--package-staged requires the bundled installer.")
+    requested_profile = args.tool_profile
+    if args.package_staged and requested_profile is None:
+        requested_profile = configured_value("tool_profile", TOOL_PROFILES) or TOOL_PROFILES[0]
+    tool_profile = choose_tool_profile(requested_profile)
 
     deploy_config(tool_profile=tool_profile)
-    package_ok = deploy_application_package()
+    package_ok = args.package_staged or deploy_application_package()
+    if package_ok:
+        set_ini_value(CONFIG_DST, "web", "python_executable", sys.executable)
+        checkout = "" if IS_PACKAGED else str(ROOT)
+        set_ini_value(CONFIG_DST, "web", "python_project", checkout)
     fetch_max_packages([year for year in map(max_year_for, found) if year])
     install_skill(skip_skill=args.skip_skill)
-    register_agents()
+    register_agents(args.clients)
 
     print("\n" + "=" * 60)
     print("  done!")

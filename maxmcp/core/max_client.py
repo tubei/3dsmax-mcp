@@ -112,13 +112,14 @@ class DialogBlocked(Exception):
         titles = ", ".join(repr(d.get("title", "")) for d in dialogs) or "a dialog"
         message = (f"3ds Max is waiting on {titles}. The call is still running inside Max "
                    "and finishes after the dialog is answered.")
+        self.details = {"request_id": request_id, "command": command, "dialogs": dialogs, "request_sent": True}
         self.bridge_message = json.dumps({
             "type": "DialogBlocked", "code": self.code, "retryable": False, "message": message,
             "hint": ("Read the dialog. If the user has authorized you to proceed unattended, answer it with "
                      "max_dialogs(action='respond', dialog_id, expected_dialog, button) as the task intends; "
                      "otherwise ask the user which button to press. " + ALWAYS_ASK + " Do not repeat the "
                      "call: max_dialogs reports its result after the dialog closes."),
-            "details": {"request_id": request_id, "command": command, "dialogs": dialogs},
+            "details": self.details,
         })
         super().__init__(message)
 
@@ -226,7 +227,8 @@ class TargetUnavailable(ConnectionError):
     code = "TARGET_UNAVAILABLE"
     retryable = False
 
-    def __init__(self, target: dict[str, Any], reason: str, *, awaiting_restart: list[int] | None = None) -> None:
+    def __init__(self, target: dict[str, Any], reason: str, *, awaiting_restart: list[int] | None = None,
+                 identity_changed: bool = False) -> None:
         if awaiting_restart is not None:
             # A default target whose Max exited while other Max instances, already open then, still run.
             self.retryable = True
@@ -250,6 +252,8 @@ class TargetUnavailable(ConnectionError):
             "type": "TargetUnavailable", "code": self.code, "retryable": self.retryable, "message": message,
             "hint": {"message": hint, "suggested_tools": tools},
             "details": {"target_pid": target.get("target_pid"), "target_source": target.get("target_source"),
+                        "request_sent": False,
+                        **({"reason": "process_changed"} if identity_changed else {}),
                         **({"other_pids": awaiting_restart} if awaiting_restart is not None else {})},
         })
         super().__init__(message)
@@ -349,6 +353,23 @@ def _grace(timeout: float) -> float:
 class AmbiguousMaxInstanceError(ConnectionError):
     """Raised when multiple live Max native bridges exist and none is claimed."""
 
+    code = "AMBIGUOUS"
+    retryable = False
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
+        self.details = {"request_sent": False}
+
+
+class InvalidExpectedPid(ValueError):
+    """The target guard rejected the call before entering the tool."""
+
+    code = "BAD_PARAM"
+
+    def __init__(self) -> None:
+        super().__init__("expected_pid must be a positive process ID")
+        self.details = {"request_sent": False}
+
 
 class MaxTargetMismatchError(ConnectionError):
     """The call carried expected_pid and the routed Max is another one; nothing was sent."""
@@ -391,7 +412,7 @@ def expect_pid(pid: int | None) -> Iterator[None]:
     script makes stay under the expected_pid run_python was given.
     """
     if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
-        raise ValueError("expected_pid must be a positive process ID")
+        raise InvalidExpectedPid()
     previous = getattr(_call_guard, "pid", None)
     if pid is not None:
         _call_guard.pid = pid
@@ -496,9 +517,7 @@ class MaxClient:
         self._local = threading.local()
         self._control_channel = False
         self._diagnose_probes = True  # off when the caller discards a dropped probe's error
-        self._pinned_pipe_name: str | None = None
         self._bound_target: dict[str, Any] | None = None
-        self._bound_started: int | None = None  # creation time of the bound Max, against PID reuse
         # FILETIME of the bound Max's last reply. A Max started after it can be that Max's restart;
         # one already running then is another session's and is never taken over unasked.
         self._bound_alive_at: int | None = None
@@ -513,12 +532,13 @@ class MaxClient:
         self._no_dialog_watch: set[str] = set()  # pipes whose bridge has no native:max_dialogs
         env_pipe = os.environ.get(MCP_PIPE_ENV)
         env_pid = os.environ.get("MCP_MAX_PID")
-        if env_pid and (not env_pid.isdecimal() or int(env_pid) <= 0):
-            raise ValueError("MCP_MAX_PID must be a positive process ID")
-        self._startup_pipe = env_pipe or (fr"\\.\pipe\3dsmax-mcp-pid-{int(env_pid)}" if env_pid else None)
-        self._startup_source = "environment" if self._startup_pipe else "explicit"
-        if self._startup_pipe is None and pipe_name != DEFAULT_PIPE_NAME:
-            self._startup_pipe = pipe_name
+        if env_pid and (not env_pid.isdecimal() or not 0 < int(env_pid) <= 0xFFFFFFFF):
+            raise ValueError("MCP_MAX_PID must be a valid Windows process ID")
+        startup_pipe = env_pipe or (fr"\\.\pipe\3dsmax-mcp-pid-{int(env_pid)}" if env_pid else None)
+        self._startup_target: dict[str, Any] | None = None
+        if startup_pipe or pipe_name != DEFAULT_PIPE_NAME:
+            self._startup_target = self._pin_startup_target(
+                startup_pipe or pipe_name, "environment" if startup_pipe else "explicit")
 
     def clear_last_response(self) -> None:
         """Start a tool call: forget the previous call's metadata, including a re-route note."""
@@ -533,6 +553,7 @@ class MaxClient:
         """
         self._local.last_response = None
         self._local.last_error = None
+        self._local.request_target = None
 
     def get_last_transport(self) -> dict[str, Any] | None:
         """Return compact transport metadata from the last command on this thread."""
@@ -604,9 +625,25 @@ class MaxClient:
 
     @staticmethod
     def _target(pipe: str, source: str) -> dict[str, Any]:
-        match = re.search(r"-pid-(\d+)$", pipe)
-        return {"target_pid": int(match[1]) if match else None,
+        return {"target_pid": MaxClient._pid_for_pipe(pipe),
                 "target_pipe": pipe, "target_source": source, "pinned": True}
+
+    def _pin_startup_target(self, pipe: str, source: str) -> dict[str, Any]:
+        target = self._target(pipe, source)
+        pid = target["target_pid"]
+        if not self._is_local_pipe(pipe):
+            return {**target, "instance_key": None}
+        if pid is not None:
+            return {**target, "instance_key": self._instance_key(pid)}
+        # A custom pipe has no PID to query. Capture its owner as soon as the MCP process starts.
+        handle = self._open_pipe(pipe)
+        if handle in (None, 0, _INVALID_HANDLE):
+            return {**target, "instance_key": None}
+        try:
+            pid = self._pipe_server_pid(handle)
+            return {**target, "target_pid": pid, "instance_key": self._instance_key(pid)}
+        finally:
+            _kernel32.CloseHandle(handle)
 
     def _live_instances(self) -> list[dict[str, Any]]:
         live = []
@@ -687,13 +724,7 @@ class MaxClient:
                 if self._instance_pid(item) in windows else item for item in ranked]
 
     def _resolve_pipe_name(self) -> str:
-        target = self._bound_target
-        if self._pinned_pipe_name is not None:
-            target = self._target(self._pinned_pipe_name, "explicit")
-        if target is None and self._startup_pipe:
-            target = self._target(self._startup_pipe, self._startup_source)
-        if target is None:
-            target = self._default_target()
+        target = self._bound_target or self._startup_target or self._default_target()
         self._local.route_candidate = dict(target)
         return target["target_pipe"]
 
@@ -707,26 +738,16 @@ class MaxClient:
         inflight = self._inflight
         if inflight and inflight.get("target_pid"):
             return {"pid": int(inflight["target_pid"]), "source": "inflight", "pipe": inflight.get("target_pipe")}
-        candidates = []
-        if self._pinned_pipe_name is not None:
-            candidates.append((self._pinned_pipe_name, "explicit"))
-        if self._bound_target:
-            bound = (self._bound_target.get("target_pipe"), self._bound_target.get("target_source"))
+        target = self._bound_target or self._startup_target
+        if target and target["target_pid"]:
+            pid = target["target_pid"]
             if self._bound_exited():
-                # Where the next call goes (_drop_exited_default): the one Max started since this
-                # one last answered. Otherwise report the exited selection, never another session's Max.
-                gone = self._bound_target.get("target_pid")
-                restarted = [p["pid"] for p in list_processes() if p["pid"] != gone and self._started_since_alive(p["pid"])]
+                # Where the next call goes (_drop_exited_default), if its restart is clear.
+                restarted = [p["pid"] for p in list_processes() if p["pid"] != pid and self._started_since_alive(p["pid"])]
                 if len(restarted) == 1:
-                    bound = (fr"\\.\pipe\3dsmax-mcp-pid-{restarted[0]}", "restarted")
-            candidates.append(bound)
-        if self._startup_pipe:
-            candidates.append((self._startup_pipe, self._startup_source))
-        for pipe, source in candidates:
-            handle = self._pipe_handle if pipe and pipe == self._selected_pipe_name else None
-            pid = self._pid_for_pipe(pipe, handle)
-            if pid:
-                return {"pid": pid, "source": source or "selected", "pipe": pipe}
+                    pid = restarted[0]
+                    return {"pid": pid, "source": "restarted", "pipe": fr"\\.\pipe\3dsmax-mcp-pid-{pid}"}
+            return {"pid": pid, "source": target["target_source"], "pipe": target["target_pipe"]}
         return {"pid": None, "source": None, "pipe": None}
 
     def list_max_instances(self) -> dict[str, Any]:
@@ -739,22 +760,65 @@ class MaxClient:
                 if window:
                     instances = [{**live[0], "window": {k: v for k, v in window.items() if k != "z"}}]
             instances.sort(key=lambda item: item["pipe"] != default["target_pipe"])
-            return {"instances": [{**item, "default": item["pipe"] == default["target_pipe"],
-                                   "selected": bool(self._bound_target and item["pipe"] == self._bound_target["target_pipe"])}
-                                  for item in instances]}
+            selected = self._bound_target or self._startup_target or {}
+            rows = []
+            for item in instances:
+                key = self._instance_key(self._instance_pid(item))
+                rows.append({**item, "instance_key": key, "selectable": key is not None,
+                             "default": item["pipe"] == default["target_pipe"],
+                             "selected": key is not None and key == selected.get("instance_key")})
+            return {"instances": rows}
+
+    @staticmethod
+    def _instance_key(pid: int | None) -> str | None:
+        started = process_start_time(pid) if pid else None
+        return f"{pid}-{started}" if started is not None else None
+
+    @staticmethod
+    def _identity_error(target: dict[str, Any], reason: str) -> MaxTargetMismatchError:
+        message = ("Cannot verify the 3ds Max process identity." if reason == "identity_unverified"
+                   else "The 3ds Max process identity does not match the expected target.")
+        return MaxTargetMismatchError(f"{message} Nothing was sent. Refresh the instance list and reselect.",
+                                      {"target_pid": target.get("target_pid"),
+                                       "reason": reason})
+
+    def _verify_target_identity(self, target: dict[str, Any]) -> None:
+        """Check the identity captured at selection or startup without replacing it."""
+        pid = target["target_pid"]
+        expected = target.get("instance_key")
+        current = self._instance_key(pid)
+        if ((current is not None and expected is not None and current != expected)
+                or (current is None and pid and process_gone(pid))):
+            raise TargetUnavailable(target, "The original process has exited or been replaced.",
+                                    identity_changed=True)
+        if current is None or expected is None or not self._is_local_pipe(target["target_pipe"]):
+            raise self._identity_error(target, "identity_unverified")
+
+    def _verify_pipe_identity(self, target: dict[str, Any], handle: int) -> dict[str, Any]:
+        """Use the connected server PID, never the PID written in the pipe name."""
+        pid = self._pipe_server_pid(handle)
+        if pid is None:
+            raise self._identity_error(target, "identity_unverified")
+        if target["target_pid"] not in (None, pid):
+            raise self._identity_error(target, "identity_mismatch")
+        if "instance_key" in target:
+            self._verify_target_identity(target)
+            return target
+        key = self._instance_key(pid)
+        if key is None:
+            raise self._identity_error(target, "identity_unverified")
+        return {**target, "target_pid": pid, "instance_key": key}
 
     def _bind(self, target: dict[str, Any]) -> dict[str, Any]:
         """Bind `target` as this server's selection under a new selection_generation."""
         self._selection_generation += 1
         self._bound_target = {**target, "selection_generation": self._selection_generation}
-        pid = target.get("target_pid")
-        self._bound_started = process_start_time(pid) if pid else None
         self._bound_alive_at = _filetime_now()
         return self._bound_target
 
-    def _mark_alive(self, pid: int | None) -> None:
+    def _mark_alive(self, target: dict[str, Any]) -> None:
         """The bound Max answered: a Max started before now is not its restart."""
-        if pid and self._bound_target and self._bound_target.get("target_pid") == pid:
+        if self._bound_target == target:
             self._bound_alive_at = _filetime_now()
 
     def _started_since_alive(self, pid: int | None) -> bool:
@@ -777,7 +841,7 @@ class MaxClient:
         Nothing is sent before this decision.
         """
         target = self._bound_target
-        if self._control_channel or self._pinned_pipe_name is not None or not self._bound_exited():
+        if self._control_channel or not self._bound_exited():
             return
         pid = target["target_pid"]
         others = [item for item in self._live_instances() if item["pipe"] != target.get("target_pipe")]
@@ -800,12 +864,12 @@ class MaxClient:
         self._close_pipe_handle()
         self._selected_pipe_name = None
         self._bound_target = None
-        self._bound_started = None
         self._bound_alive_at = None
         self._selection_generation += 1
         self._retargeted = {"pid": pid, "pipe": target.get("target_pipe"), "source": target.get("target_source")}
         if chosen is not None:
-            self._bind(chosen)
+            key = self._instance_key(chosen["target_pid"])
+            self._bind({**chosen, "instance_key": key} if key is not None else chosen)
 
     def _route(self) -> str:
         """The pipe a call reaches. The single routing step for every path (main, control,
@@ -826,8 +890,10 @@ class MaxClient:
     def _bound_exited(self) -> bool:
         """The bound default/claim target's Max has exited, so the next call re-resolves."""
         target = self._bound_target
-        return bool(target and target.get("target_source") in _REBINDABLE_SOURCES and target.get("target_pid")
-                    and process_gone(target["target_pid"], self._bound_started))
+        if not target or target["target_source"] not in _REBINDABLE_SOURCES or not target["target_pid"]:
+            return False
+        key = target.get("instance_key")
+        return process_gone(target["target_pid"], int(key.rsplit("-", 1)[1]) if key else None)
 
     def _unreachable_target(self, target: dict[str, Any], exc: Exception) -> Exception:
         """The error for a selected target that could not be reached. Nothing was sent.
@@ -843,29 +909,45 @@ class MaxClient:
 
     def get_selected_max_instance(self) -> dict[str, Any]:
         with self._instance_lock():
-            target = self._bound_target or (self._target(self._startup_pipe, self._startup_source) if self._startup_pipe else None)
+            target = self._bound_target or self._startup_target
             if target is None:
                 return {"target_pid": None, "target_pipe": None, "target_source": None, "pinned": False,
-                        "available": False, "selection_generation": self._selection_generation}
-            result = {"selection_generation": self._selection_generation, **target,
-                      "available": self._probe_pipe_available(target["target_pipe"])}
-            if target is self._bound_target and self._bound_exited():
+                        "available": False, "selection_generation": self._selection_generation, "instance_key": None}
+            result = {"selection_generation": self._selection_generation, **target, "available": False}
+            try:
+                self._verify_target_identity(target)
+            except TargetUnavailable:
                 result["exited"] = True
-                result["note"] = ("This default target's Max has exited. The next call follows its restart; "
-                                  "a Max that was already open is never taken over unasked.")
+                result["reason"] = "process_changed"
+                if target["target_source"] in _REBINDABLE_SOURCES:
+                    result["note"] = ("This default target's Max has exited. The next call follows its restart; "
+                                      "a Max that was already open is never taken over unasked.")
+            except MaxTargetMismatchError:
+                result["reason"] = "identity_unverified"
+            else:
+                result["available"] = self._probe_pipe_available(target["target_pipe"])
             return result
 
-    def select_max_instance(self, pid: int) -> dict[str, Any]:
-        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
-            raise ValueError("pid must be a positive process ID")
+    def select_max_instance(self, pid: int, expected_instance_key: str | None = None) -> dict[str, Any]:
+        if type(pid) is not int or not 0 < pid <= 0xFFFFFFFF:
+            raise ValueError("pid must be a valid Windows process ID")
         pipe = fr"\\.\pipe\3dsmax-mcp-pid-{pid}"
         with self._instance_lock():
-            if not self._probe_pipe_available(pipe):
-                raise ConnectionError(f"3ds Max PID {pid} is unavailable; selection was not changed")
+            target = self._target(pipe, "explicit")
+            available = self._probe_pipe_available(pipe)
+            key = self._instance_key(pid)
+            if key is None:
+                if process_gone(pid):
+                    raise TargetUnavailable(target, "The requested process has exited.", identity_changed=True)
+                raise self._identity_error(target, "identity_unverified")
+            if expected_instance_key is not None and expected_instance_key != key:
+                raise self._identity_error(target, "identity_mismatch")
+            if not available:
+                raise TargetUnavailable(target, "The named pipe is unavailable. Selection was not changed.")
             previous = self._bound_target
             self._close_pipe_handle()
             self._selected_pipe_name = None
-            result = {**self._bind(self._target(pipe, "explicit")), "available": True}
+            result = {**self._bind({**target, "instance_key": key}), "available": True}
             if previous and previous.get("target_pipe") != pipe:
                 result["previous"] = {"target_pid": previous.get("target_pid"),
                                       "target_source": previous.get("target_source")}
@@ -881,8 +963,8 @@ class MaxClient:
             self._close_pipe_handle()
             self._selected_pipe_name = None
             self._bound_target = None
-            self._bound_started = None
-            self._startup_pipe = None
+            self._bound_alive_at = None
+            self._startup_target = None
             self._selection_generation += 1
             return {"target_pid": None, "target_pipe": None, "target_source": None, "pinned": False,
                     "selection_generation": self._selection_generation}
@@ -916,12 +998,12 @@ class MaxClient:
         return snapshot
 
     @staticmethod
-    def _pid_for_pipe(pipe_name: str | None, handle: Any = None) -> int | None:
-        match = re.search(r"-pid-(\d+)$", pipe_name or "")
-        if match:
-            return int(match[1])
-        if handle in (None, 0, _INVALID_HANDLE):
-            return None
+    def _pid_for_pipe(pipe_name: str) -> int | None:
+        match = re.search(r"-pid-(\d+)$", pipe_name, re.IGNORECASE)
+        return int(match[1]) if match else None
+
+    @staticmethod
+    def _pipe_server_pid(handle: Any) -> int | None:
         pid = wintypes.ULONG()
         try:
             if _kernel32.GetNamedPipeServerProcessId(handle, ctypes.byref(pid)) and pid.value:
@@ -984,8 +1066,7 @@ class MaxClient:
              "target_source": target.get("target_source"), "selection_generation": self._selection_generation},
         )
 
-    @staticmethod
-    def _refuse_unverifiable_pid() -> None:
+    def _refuse_unverifiable_pid(self) -> None:
         expected = getattr(_call_guard, "pid", None)
         if expected is not None:
             raise MaxTargetMismatchError(
@@ -993,6 +1074,9 @@ class MaxClient:
                 "Max answers. Nothing was sent. Load the native bridge in that Max, or call without expected_pid.",
                 {"expected_pid": expected, "transport": "tcp"},
             )
+        target = self._bound_target or self._startup_target
+        if target is not None:
+            raise self._identity_error(target, "identity_unverified")
 
     def _check_known_hung(self, pid: int | None, pipe_name: str) -> None:
         """Fail fast (nothing sent) while a PID previously judged not responding is still blocked."""
@@ -1019,10 +1103,13 @@ class MaxClient:
              "previous_process": verdict.get("process"), "request_sent": False},
         )
 
-    def _probe_pipe_available(self, pipe_name: str | None = None) -> bool:
-        """Best-effort probe that treats a busy pipe as available."""
-        pipe_name = pipe_name or self.pipe_name
-        handle = _kernel32.CreateFileW(
+    @staticmethod
+    def _is_local_pipe(pipe_name: str) -> bool:
+        return pipe_name.casefold().startswith("\\\\.\\pipe\\")
+
+    @staticmethod
+    def _open_pipe(pipe_name: str) -> int:
+        return _kernel32.CreateFileW(
             pipe_name,
             _GENERIC_READ | _GENERIC_WRITE,
             0,
@@ -1031,7 +1118,14 @@ class MaxClient:
             0,
             None,
         )
-        if handle != _INVALID_HANDLE:
+
+    def _probe_pipe_available(self, pipe_name: str | None = None) -> bool:
+        """Best-effort probe that treats a busy pipe as available."""
+        pipe_name = pipe_name or self.pipe_name
+        if not self._is_local_pipe(pipe_name):
+            return False
+        handle = self._open_pipe(pipe_name)
+        if handle not in (None, 0, _INVALID_HANDLE):
             _kernel32.CloseHandle(handle)
             return True
 
@@ -1061,16 +1155,8 @@ class MaxClient:
 
         gap_since = None
         while True:
-            handle = _kernel32.CreateFileW(
-                pipe_name,
-                _GENERIC_READ | _GENERIC_WRITE,
-                0,
-                None,
-                _OPEN_EXISTING,
-                0,
-                None,
-            )
-            if handle != _INVALID_HANDLE:
+            handle = self._open_pipe(pipe_name)
+            if handle not in (None, 0, _INVALID_HANDLE):
                 self._pipe_handle = handle
                 return handle
 
@@ -1085,14 +1171,16 @@ class MaxClient:
                     f"Named pipe {pipe_name} not found. "
                     "Is the MCP Bridge plugin loaded in 3ds Max?"
                 )
+            if err == _ERROR_ACCESS_DENIED:
+                raise self._identity_error(self._local.route_candidate, "identity_unverified")
             if err != _ERROR_PIPE_BUSY:
                 raise ConnectionError(f"Failed to open pipe: Win32 error {err}")
 
             remaining_ms = int((deadline - time.perf_counter()) * 1000)
             if remaining_ms <= 0:
-                raise TimeoutError(
-                    f"Timed out waiting for named pipe {pipe_name} after "
-                    f"{self.timeout}s."
+                raise MaxBusyError(
+                    f"Named pipe {pipe_name} was busy until the request deadline. Nothing was sent.",
+                    {"request_sent": False},
                 )
 
             wait_ms = min(remaining_ms, 250)
@@ -1125,27 +1213,31 @@ class MaxClient:
         """
         acquired = self._pipe_lock.acquire(blocking=False)
         try:
-            if not acquired and self._bound_target is None:
-                raise ConnectionError("Max target selection is in progress; retry the control request")
-            pipe = self._route() if acquired else self._bound_target["target_pipe"]
-            selected = self._bound_target is not None or bool(self._startup_pipe)
-            target = dict(self._bound_target or getattr(self._local, "route_candidate", self._target(pipe, "default")))
-            self._local.control_pipe = pipe
+            if acquired:
+                self._route()
+                target = self._local.route_candidate
+            else:
+                # Capture the whole binding at once, including the original identity.
+                target = self._bound_target
+                if target is None:
+                    raise MaxBusyError("Target selection is in progress. Nothing was sent.",
+                                       {"request_sent": False})
+            selected = self._bound_target is not None or self._startup_target is not None
+            self._local.control_pipe = target["target_pipe"]
             control = MaxClient(host=self.host, port=self.port, timeout=timeout or min(self.timeout, 15.0),
-                                transport="pipe", pipe_name=pipe)
+                                transport="pipe")
             control._control_channel = True
             control._diagnose_probes = diagnose
             control._bound_target = target
+            control._selection_generation = self._selection_generation
             if acquired:
                 control._retargeted, self._retargeted = self._retargeted, None  # the reply carries the warning
             self._reset_response()
             try:
                 response = control.send_command(command, cmd_type=cmd_type, timeout=timeout, probe=probe)
-                if acquired and self._bound_target is None:
-                    self._bind(target)
-                self._mark_alive(target.get("target_pid"))
+                self._mark_alive(target)
                 return response
-            except (AmbiguousMaxInstanceError, MaxTargetMismatchError, TargetUnavailable):
+            except (AmbiguousMaxInstanceError, MaxHealthError, MaxTargetMismatchError, TargetUnavailable):
                 raise
             except (ConnectionError, TimeoutError) as exc:
                 # Nothing was sent: a request lost after sending raises RequestOutcomeUnknown.
@@ -1153,8 +1245,9 @@ class MaxClient:
                     raise self._unreachable_target(target, exc) from exc
                 raise
             finally:
-                if acquired and self._bound_target is None and getattr(control._local, "request_target", None):
-                    self._bind(target)
+                dispatched_target = getattr(control._local, "request_target", None)
+                if acquired and self._bound_target is None and dispatched_target is not None:
+                    self._bind(control._bound_target)
                 self._local.last_response = getattr(control._local, "last_response", None)
                 if getattr(control._local, "retargeted", None):
                     self._local.retargeted = control._local.retargeted
@@ -1216,8 +1309,8 @@ class MaxClient:
                     TargetUnavailable):
                 raise
             except (ConnectionError, TimeoutError) as exc:
-                if self._bound_target or self._startup_pipe or self._pinned_pipe_name:
-                    target = self._bound_target or self._target(self._startup_pipe or self._pinned_pipe_name, self._startup_source)
+                target = self._bound_target or self._startup_target
+                if target:
                     raise self._unreachable_target(target, exc) from exc
                 fallback_error = str(exc)
                 transport_used = "tcp"
@@ -1271,19 +1364,33 @@ class MaxClient:
         deadline = time.perf_counter() + timeout  # the call's own time starts once it holds the pipe
         try:
             pipe_name = self._route()
+            target = self._local.route_candidate
+            if not self._is_local_pipe(pipe_name):
+                raise self._identity_error(target, "identity_unverified")
             if self._selected_pipe_name != pipe_name:
                 self._close_pipe_handle()
                 self._selected_pipe_name = pipe_name
-            self._check_expected_pid(self._pid_for_pipe(pipe_name), pipe_name)
-            self._check_known_hung(self._pid_for_pipe(pipe_name), pipe_name)
+            self._check_expected_pid(target["target_pid"], pipe_name)
+            self._check_known_hung(target["target_pid"], pipe_name)
 
             for attempt in range(2):
-                handle = self._ensure_pipe_handle(deadline, pipe_name)
-                pid = self._pid_for_pipe(pipe_name, handle)
-                self._check_expected_pid(pid, pipe_name, connected=True)
-                self._check_known_hung(pid, pipe_name)
-                if self._bound_target is None:
-                    self._bind(getattr(self._local, "route_candidate", None) or self._target(pipe_name, "default"))
+                try:
+                    handle = self._ensure_pipe_handle(deadline, pipe_name)
+                except (ConnectionError, MaxBusyError, TimeoutError):
+                    if "instance_key" in target:
+                        self._verify_target_identity(target)
+                    raise
+                try:
+                    target = self._verify_pipe_identity(target, handle)
+                    pid = target["target_pid"]
+                    self._check_expected_pid(pid, pipe_name, connected=True)
+                    if pid != self._local.route_candidate["target_pid"]:
+                        self._check_known_hung(pid, pipe_name)
+                except (TargetUnavailable, MaxHealthError, MaxTargetMismatchError):
+                    self._close_pipe_handle()
+                    raise
+                if self._bound_target != target or "selection_generation" not in target:
+                    target = self._bind(target)
                 self._local.request_target = dict(self._bound_target)
                 if self._retargeted:
                     self._local.request_target["retargeted_from"] = self._retargeted
@@ -1320,7 +1427,7 @@ class MaxClient:
                                                  probe=probe or cmd_type in _PROBE_CMD_TYPES, job_wait=job_wait)
                     if pid:
                         self._hung_pids.pop(pid, None)  # Max answered, so any old verdict is stale
-                        self._mark_alive(pid)
+                        self._mark_alive(target)
                     self._check_queue_timeout(reply, pid)
                     return reply
                 except BrokenPipeError:
@@ -1574,7 +1681,8 @@ class MaxClient:
         pipe = (self._bound_target or {}).get("target_pipe")
         if pipe and pipe in self._no_dialog_watch:
             return {}
-        saved = getattr(self._local, "last_response", None), getattr(self._local, "last_error", None)
+        saved = (getattr(self._local, "last_response", None), getattr(self._local, "last_error", None),
+                 getattr(self._local, "request_target", None))
         try:
             response = self._send_control_command(json.dumps({"action": action}), "native:max_dialogs", 3.0,
                                                   probe=True, diagnose=False)
@@ -1586,7 +1694,7 @@ class MaxClient:
                 self._no_dialog_watch.add(pipe)
             raise
         finally:
-            self._local.last_response, self._local.last_error = saved
+            self._local.last_response, self._local.last_error, self._local.request_target = saved
 
     def core_control(
         self,
@@ -1811,21 +1919,20 @@ class MaxClient:
 
             return response_data
 
-        except socket.timeout:
-            if not connected:
+        except OSError as exc:
+            if connected:
+                raise RequestOutcomeUnknown(f"TCP connection lost during dispatch. {OUTCOME_UNKNOWN_ADVICE}") from exc
+            if isinstance(exc, socket.timeout):
                 raise MaxTcpConnectTimeoutError(
                     f"TCP connection to 3ds Max on {self.host}:{self.port} timed out within {timeout}s. "
                     "Is the MCP TCP listener running in 3ds Max?"
-                )
-            raise TimeoutError(
-                f"3ds Max did not respond within {timeout}s. "
-                "Is the MCP TCP listener running in 3ds Max?"
-            )
-        except ConnectionRefusedError:
-            raise ConnectionRefusedError(
-                f"Could not connect to 3ds Max on {self.host}:{self.port}. "
-                "Is the MCP TCP listener running in 3ds Max?"
-            )
+                ) from exc
+            if isinstance(exc, ConnectionRefusedError):
+                raise ConnectionRefusedError(
+                    f"Could not connect to 3ds Max on {self.host}:{self.port}. "
+                    "Is the MCP TCP listener running in 3ds Max?"
+                ) from exc
+            raise
         finally:
             sock.close()
 
@@ -1833,20 +1940,15 @@ class MaxClient:
     def _parse_response(
         self, response_data: bytes, request_id: str, started_at: float
     ) -> dict[str, Any]:
-        # Strip UTF-8 BOM if present
-        if response_data.startswith(b'\xef\xbb\xbf'):
-            response_data = response_data[3:]
-        response_str = response_data.decode("utf-8", errors="replace").strip()
-
-        if not response_str:
-            raise RuntimeError("Empty response from 3ds Max")
-
-        response = json.loads(response_str)
+        try:
+            response = json.loads(response_data.decode("utf-8-sig"))
+        except ValueError as exc:
+            raise RequestOutcomeUnknown(f"Invalid or empty reply from 3ds Max. {OUTCOME_UNKNOWN_ADVICE}") from exc
+        if not isinstance(response, dict) or not isinstance(response.get("success"), bool):
+            raise RequestOutcomeUnknown(f"Invalid reply envelope from 3ds Max. {OUTCOME_UNKNOWN_ADVICE}")
         response_request_id = response.get("requestId")
         if response_request_id not in (None, "", request_id):
-            raise RuntimeError(
-                f"Mismatched response requestId: expected {request_id}, got {response_request_id}"
-            )
+            raise RequestOutcomeUnknown(f"Reply from 3ds Max has a different request ID. {OUTCOME_UNKNOWN_ADVICE}")
 
         response["requestId"] = request_id
         meta = response.get("meta")
@@ -1858,7 +1960,7 @@ class MaxClient:
             round((time.perf_counter() - started_at) * 1000.0, 3),
         )
 
-        if not response.get("success", False):
+        if not response["success"]:
             error_msg = response.get("error", "Unknown error")
             raise MaxBridgeError(str(error_msg), response)
 

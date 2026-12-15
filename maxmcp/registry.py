@@ -4,7 +4,7 @@ maxmcp/tools holds one folder per subject. In each, the modules without a leadin
 underscore declare tools with @mcp.tool(), the underscore modules are their private
 helpers, and the docstring of __init__.py describes the group. Scripts call every tool as
 mx.tools.<name>(**arguments); which of them MCP clients also list is the tool profile's
-choice (maxmcp/profiles.py), by default run_python and the instance routing tools. The
+choice (maxmcp/profiles.py), by default run_python, routing and selected queries. The
 MCP server process and maxmcp.inmax inside 3ds Max each hold one ToolRegistry, so a call
 is validated and wrapped the same way in both.
 """
@@ -328,8 +328,8 @@ class ToolRegistry:
                     _validated(fn),
                     before_call=self.client.clear_last_response,
                     transport_provider=self.client.get_last_transport,
-                    # The routing tools pick the target, so they take no expected_pid.
-                    pid_guard=not self.index[name].endswith(".routing"),
+                    # Local help and routing have no scene target to guard.
+                    pid_guard=name != "mx_help" and not self.index[name].endswith(".routing"),
                 )
             return self._wrapped[name]
 

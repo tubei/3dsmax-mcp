@@ -1,4 +1,4 @@
-"""Unified scene query tool — one MCP entry for overview, filter, class, property, selection, delta."""
+"""Unified scene query tool for overview, units, filter, class, property, selection and delta."""
 
 from __future__ import annotations
 
@@ -26,13 +26,14 @@ def query_scene(
     capture: bool = False,
     unchanged_since: int = 0,
 ) -> str:
-    """Unified scene query. action: overview | filter | class | property | selection | delta.
+    """Unified scene query. action: overview | units | filter | class | property | selection | delta.
 
     Use when: reading scene state, finding nodes, checking selection, or verifying edits (delta).
     Not when: deep single-object dumps (inspect_object), bridge diagnosis (get_bridge_status),
     or bundling bridge+capabilities+scene (get_session_context — on demand only).
 
     overview — counts, materials, modifiers, layers, roots (max_roots)
+    units — system unit type and scale, display unit type and distance base
     filter — paginated node list (class_name, pattern, layer, limit, offset, roots_only)
     class — find class instances (class_name, scope=nodes|refs|auto, superclass, limit)
     property — find objects by property (property_name, property_value, class_filter)

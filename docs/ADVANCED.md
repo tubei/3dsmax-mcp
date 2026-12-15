@@ -109,7 +109,7 @@ To expose tools of your own, write your own MCP server around `maxmcp.mx`, which
 
 ### Tool profiles
 
-The default above is the **code** profile. The **full** profile lists every tool directly, for clients and models that work better that way. A profile decides only what a client lists, and so how much of the context window the server takes before any work starts; `run_python` scripts reach every tool in both profiles.
+The default above is the **code** profile. The **full** profile lists every tool directly, for clients and models that work better that way. A profile decides only what a client lists, and so how much of the context window the server takes before any work starts; `run_python` scripts reach the same modeling tools in both profiles. Use top-level MCP calls to select or release an instance.
 
 | Profile | Advertised surface | Tool definitions per request (Claude tokens) |
 |---------|--------------------|----------------------------------------------|
@@ -118,7 +118,7 @@ The default above is the **code** profile. The **full** profile lists every tool
 
 Figures are approximate, with the default `hybrid` tool docs. Other models' tokenizers count differently.
 
-The installer persists the choice as `[mcp] tool_profile` in `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini`. The Windows setup shows the installed profile selected and changes the setting only when another one is picked; it accepts `/TOOLPROFILE=code|full` for unattended installs. `MCP_TOOL_PROFILE` (or `THREEDSMAX_MCP_TOOL_PROFILE`) overrides the setting for one launch:
+The installer saves the choice as `[mcp] tool_profile` in `%LOCALAPPDATA%\3dsmax-mcp\mcp_config.ini`. Windows Web Setup preselects **Code** and all six clients on both fresh installs and upgrades. Choose **保留当前设置** (Keep my current setting) to preserve an existing profile. For unattended installs, use `/TOOLPROFILE=code` or `/TOOLPROFILE=full`. For example, `/TOOLPROFILE=full /TASKS="claude_code,codex"` selects Full and registers only Claude Code and Codex. `MCP_TOOL_PROFILE` (or `THREEDSMAX_MCP_TOOL_PROFILE`) overrides the setting for one launch:
 
 ```powershell
 $env:MCP_TOOL_PROFILE = "full"
@@ -144,9 +144,9 @@ Move, rotate, and/or scale an object by world/local offsets.
 (name:str='', handle:int=0, move:list[float]=None, rotate:list[float]=None, scale:list[float]=None, coordinate_system:str='world')
 ```
 
-A signature tool advertises `{"type": "object"}` as its input schema, so its arguments are validated against the Python signature, strictly: an argument name the tool does not take is refused instead of dropped, and the error repeats the signature. `tool_help(name)`, which `full` lists in these modes, returns any listed tool's full manual and JSON Schema. Models often pass numbers and arrays to signature tools as strings; numeric strings and JSON-encoded lists, objects and models are converted, but a `str` parameter keeps what it was given. In hybrid and signature mode `expected_pid` is accepted by every tool but advertised once, in the server instructions, instead of in each schema.
+Signature tools keep an open object schema with `expected_pid` when supported. The Python signature still validates arguments strictly: an argument name the tool does not take is refused instead of dropped, and the error repeats the signature. `tool_help(name)`, which `full` lists in these modes, returns any listed tool's full manual and JSON Schema. Models often pass numbers and arrays to signature tools as strings; numeric strings and JSON-encoded lists, objects and models are converted, but a `str` parameter keeps what it was given. All four routing tools retain their complete schemas in every mode.
 
-In every mode, advertised input schemas omit Pydantic titles and spell optional `X | None = None` parameters as plain `X`; arguments are still validated against the Python signature, so an explicit `null` is accepted.
+In full mode, compacted non-routing schemas omit Pydantic titles and spell optional `X | None = None` parameters as plain `X`; arguments are still validated against the Python signature, so an explicit `null` is accepted.
 
 ### Python scripts (`run_python` and `mx`)
 
@@ -159,8 +159,10 @@ In every mode, advertised input schemas omit Pydantic titles and spell optional 
   `pymxs` are in scope. Everything the script changes (tool calls, `sdk` and `rt` edits) is one undo step, rolled
   back entirely if the script raises. A script never joins an operation the user has open: it is refused with
   `USER_BUSY`.
-- **`server`**: otherwise, in the MCP server process, each tool call its own undo step; `note` says why it could
-  not run in Max. `where="max"` or `"server"` forces one.
+- **`server`** runs in the MCP server process. Each tool call has its own undo step. In `auto` mode,
+  a confirmed startup failure before the user script begins allows this fallback. The reply includes a
+  `note` explaining why. Once the script may have started, check the scene before retrying.
+  Use `where="max"` or `where="server"` to force one execution environment.
 
 A tool call checks its arguments against the function's signature before anything is sent to 3ds Max. An argument
 name the tool does not take, or a value of the wrong type, raises `mx.MaxToolError` with code `BAD_PARAM` and the
@@ -214,6 +216,8 @@ Tool scripts run in Max's quiet mode, so prompts take their default answer. For 
 ## Multi-instance Max
 
 Each 3ds Max window registers its own native pipe. With one Max running, clients connect automatically. With several open, run **MCP Claim This Max** in the target window so clients route to that instance until another is claimed.
+
+Pass the `instance_key` returned by `list_max_instances` as `expected_instance_key` to `select_max_instance(pid, expected_instance_key=...)` to reject a stale choice. PID-only selection pins the process observed at selection time. A selected process must match the connected pipe server and creation time before dispatch. See the [Web examples](WEB.md#210-多实例联调).
 
 The selected target belongs to the MCP server process, not to a chat session. When a client app routes several sessions to one server process, they share it: one session's `select_max_instance` or `release_max_instance` moves the others. Every tool except the four routing tools takes an optional `expected_pid`; a call whose target is another Max fails with `TARGET_MISMATCH` and nothing is sent. `selection_generation` in every reply's transport changes on each select, release or re-resolve.
 

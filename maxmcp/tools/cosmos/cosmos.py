@@ -57,7 +57,8 @@ def cosmos_import(
 ) -> dict:
     """Download if needed and import one Cosmos asset into the selected Max instance.
     Returns imported nodes, materials or maps and their file checks. Materials/maps
-    use the renderer's normal importer; selection is preserved. A pending
+    use the renderer's normal importer. If the original selection cannot be restored,
+    the import result includes selection_restore_error. A pending
     download makes no scene edit. Repeating a completed model import creates another
     instance. If import completion is unknown, inspect the scene before retrying.
     """

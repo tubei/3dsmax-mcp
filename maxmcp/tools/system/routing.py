@@ -22,14 +22,17 @@ def list_max_instances() -> dict:
 
 
 @mcp.tool()
-def select_max_instance(pid: int) -> dict:
+def select_max_instance(pid: int, expected_instance_key: str | None = None) -> dict:
     """Bind this MCP server process to a live Max PID until explicitly changed or released.
 
     The binding is shared by every session that uses this server process, so another session
     can move it. Note the returned selection_generation and pass expected_pid=pid to calls that
     must not reach another Max; they are refused (nothing sent) if the target moved.
+
+    Pass expected_instance_key from list_max_instances to reject PID reuse since listing.
+    When omitted, selection records the identity of the currently running process.
     """
-    return client.select_max_instance(pid)
+    return client.select_max_instance(pid, expected_instance_key)
 
 
 @mcp.tool()

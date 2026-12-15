@@ -521,3 +521,106 @@ macroScript MCP_Stop category:"MCP" tooltip:"Stop MCP TCP fallback" buttonText:"
 		else format "MCP: TCP fallback not running\n"
 	)
 )
+
+-- The web MCP service has a separate lifetime from the opt-in TCP fallback.
+global MCP_WebConnectionDialog
+global MCP_WebPython
+global MCP_WebProject = ""
+
+fn MCP_WebRuntime =
+(
+	local configured = try (getINISetting (MCP_Server.configPath()) "web" "python_executable") catch ("")
+	try (MCP_WebProject = getINISetting (MCP_Server.configPath()) "web" "python_project") catch ()
+	if MCP_WebProject != "" and doesFileExist configured do return configured
+	MCP_WebProject = ""
+	local registry = dotNetClass "Microsoft.Win32.Registry"
+	local packaged = try (registry.GetValue "HKEY_LOCAL_MACHINE\\SOFTWARE\\3dsmax-mcp" "PythonExe" "") catch ("")
+	if (isKindOf packaged String) and (doesFileExist packaged) do return packaged
+	configured
+)
+MCP_WebPython = MCP_WebRuntime()
+
+fn MCP_WebCommand command waitForOutput:false =
+(
+	if MCP_WebPython == "" or not doesFileExist MCP_WebPython do
+		return "MCP Web runtime is missing. Run the Windows installer again."
+
+	local startInfo = dotNetObject "System.Diagnostics.ProcessStartInfo"
+	startInfo.FileName = MCP_WebPython
+	startInfo.WorkingDirectory = getFilenamePath MCP_WebPython
+	if MCP_WebProject == "" then
+		startInfo.Arguments = "-I -m " + command
+	else
+	(
+		local bootstrap = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module(sys.argv.pop(1),run_name='__main__')"
+		startInfo.Arguments = "-I -c \"" + bootstrap + "\" \"" + MCP_WebProject + "\" " + command
+	)
+	startInfo.UseShellExecute = false
+	startInfo.CreateNoWindow = true
+	startInfo.RedirectStandardOutput = waitForOutput
+	startInfo.RedirectStandardError = waitForOutput
+	local process = undefined
+	try
+	(
+		process = (dotNetClass "System.Diagnostics.Process").Start startInfo
+		if not waitForOutput then
+		(
+			process.Dispose()
+			return ""
+		)
+		if not (process.WaitForExit 2500) then
+		(
+			process.Dispose()
+			return "Web MCP command is still running. Refresh the status."
+		)
+		local result = if process.ExitCode == 0 then process.StandardOutput.ReadToEnd() else process.StandardError.ReadToEnd()
+		process.Dispose()
+		trimRight result "\r\n"
+	)
+	catch
+	(
+		if process != undefined do process.Dispose()
+		"MCP Web launch failed: " + (getCurrentException())
+	)
+)
+
+fn MCP_StartWebForThisMax =
+(
+	if MCP_Server.nativeBridgeAvailable() and MCP_WebPython != "" do
+	(
+		local process = (dotNetClass "System.Diagnostics.Process").GetCurrentProcess()
+		local pid = process.Id
+		process.Dispose()
+		local result = MCP_WebCommand ("maxmcp.web.lifecycle ensure " + (pid as string))
+		if result != "" do format "%\n" result
+	)
+)
+MCP_StartWebForThisMax()
+
+rollout MCP_WebConnectionDialog "MCP Web Connection" width:430 height:135
+(
+	label sceneLabel "" width:400 align:#left
+	editText stateText "" readOnly:true width:400 height:48
+	button refreshButton "Refresh" width:85
+
+	fn refreshStatus =
+	(
+		sceneLabel.text = "Scene: " + (if maxFileName == "" then "Untitled" else maxFileName)
+		stateText.text = MCP_WebCommand "maxmcp.web.lifecycle status" waitForOutput:true
+	)
+	on MCP_WebConnectionDialog open do
+	(
+		MCP_StartWebForThisMax()
+		refreshStatus()
+	)
+	on refreshButton pressed do refreshStatus()
+)
+
+macroScript MCP_Web_Connection category:"MCP" tooltip:"MCP Web Connection" buttonText:"MCP Web Connection"
+(
+	on execute do
+	(
+		try (destroyDialog MCP_WebConnectionDialog) catch ()
+		createDialog MCP_WebConnectionDialog
+	)
+)
