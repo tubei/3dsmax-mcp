@@ -112,13 +112,14 @@ class DialogBlocked(Exception):
         titles = ", ".join(repr(d.get("title", "")) for d in dialogs) or "a dialog"
         message = (f"3ds Max is waiting on {titles}. The call is still running inside Max "
                    "and finishes after the dialog is answered.")
+        self.details = {"request_id": request_id, "command": command, "dialogs": dialogs, "request_sent": True}
         self.bridge_message = json.dumps({
             "type": "DialogBlocked", "code": self.code, "retryable": False, "message": message,
             "hint": ("Read the dialog. If the user has authorized you to proceed unattended, answer it with "
                      "max_dialogs(action='respond', dialog_id, expected_dialog, button) as the task intends; "
                      "otherwise ask the user which button to press. " + ALWAYS_ASK + " Do not repeat the "
                      "call: max_dialogs reports its result after the dialog closes."),
-            "details": {"request_id": request_id, "command": command, "dialogs": dialogs},
+            "details": self.details,
         })
         super().__init__(message)
 
@@ -352,6 +353,23 @@ def _grace(timeout: float) -> float:
 class AmbiguousMaxInstanceError(ConnectionError):
     """Raised when multiple live Max native bridges exist and none is claimed."""
 
+    code = "AMBIGUOUS"
+    retryable = False
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message)
+        self.details = {"request_sent": False}
+
+
+class InvalidExpectedPid(ValueError):
+    """The target guard rejected the call before entering the tool."""
+
+    code = "BAD_PARAM"
+
+    def __init__(self) -> None:
+        super().__init__("expected_pid must be a positive process ID")
+        self.details = {"request_sent": False}
+
 
 class MaxTargetMismatchError(ConnectionError):
     """The call carried expected_pid and the routed Max is another one; nothing was sent."""
@@ -394,7 +412,7 @@ def expect_pid(pid: int | None) -> Iterator[None]:
     script makes stay under the expected_pid run_python was given.
     """
     if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0):
-        raise ValueError("expected_pid must be a positive process ID")
+        raise InvalidExpectedPid()
     previous = getattr(_call_guard, "pid", None)
     if pid is not None:
         _call_guard.pid = pid

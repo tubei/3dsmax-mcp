@@ -1,16 +1,17 @@
 """The 3dsmax-mcp MCP server.
 
 Every tool is a Python function in maxmcp/tools, declared with @mcp.tool() and called
-from scripts as mx.tools.<name>(**arguments). By default MCP clients list five of them:
-run_python, which runs a script against the mx API, and the four that choose which
-3ds Max the server talks to. The full tool profile lists every tool (maxmcp/profiles.py).
+from scripts as mx.tools.<name>(**arguments). By default MCP clients list run_python,
+the instance routing tools, and selected read-only queries. The full tool profile lists
+every tool (maxmcp/profiles.py).
 """
 
 import logging
 import os
 import sys
+import tomllib
 from functools import lru_cache, partial, wraps
-from importlib import import_module
+from importlib import import_module, metadata
 from pathlib import Path
 from typing import Any, Callable
 
@@ -24,9 +25,21 @@ from .registry import ToolRegistry
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
+
+def _package_version() -> str:
+    """Read the project version from the wheel's bundled manifest or the source checkout."""
+    package = Path(__file__).resolve().parent
+    for manifest in (package / "pyproject.toml", package.parent / "pyproject.toml"):
+        if manifest.is_file():
+            with manifest.open("rb") as source:
+                return tomllib.load(source)["project"]["version"]
+    return metadata.version("3dsmax-mcp")
+
+
 # Which tools MCP clients list: MCP_TOOL_PROFILE, else the user's mcp_config.ini, else code.
 profile = ToolProfile.configured()
 mcp = FastMCP("3dsmax-mcp", instructions=profile.instructions())
+mcp._mcp_server.version = _package_version()
 client = MaxClient()
 # Every tool function by name, for mx. run_python itself is not callable from a script.
 registry = ToolRegistry(client, skip=("python_api",))
@@ -64,13 +77,13 @@ def _install_tool_decorator() -> None:
         registry.add(fn, name)
         module = fn.__module__.partition(".tools.")[2]
         tool_name = name or fn.__name__
-        if profile.lists(module):
+        if profile.lists(module, tool_name):
             wrapped = make_structured_tool(
                 fn,
                 before_call=client.clear_last_response,
                 transport_provider=client.get_last_transport,
-                # The routing tools pick the target, so they take no expected_pid.
-                pid_guard=module != ROUTING_MODULE,
+                # Routing picks the target and mx_help only reads the local tool catalog.
+                pid_guard=module != ROUTING_MODULE and tool_name != "mx_help",
                 # A script's renders and captures come back as images beside its reply.
                 show_images=module == SCRIPT_MODULE,
             )
@@ -136,8 +149,8 @@ def max_assistant() -> str:
     if profile.scripted:
         reach = (
             f"{profile.instructions()}\n"
-            "The tool names in the rules below are not top-level MCP tools: call each one inside a run_python "
-            "script as mx.tools.<name>(**arguments).\n"
+            "For tools in the rules below that are absent from your MCP tool list, use "
+            "mx.tools.<name>(**arguments) inside a run_python script.\n"
         )
         fallback, failed, explicit = "run_python is", "call", "scripts explicit about what they read and change"
         replies = (
@@ -157,7 +170,7 @@ def max_assistant() -> str:
         f"Do not inspect repository source files, run Python imports, or run repository tests for live scene requests unless the user explicitly asks for repo/debug/test work or {fallback} unavailable.\n"
         "Do not call get_bridge_status or get_session_context as a session preamble or before every task.\n"
         f"Use get_bridge_status only when a {failed} fails with a connection/transport error and you need to diagnose the bridge.\n"
-        "Use query_scene(action=overview|filter|class|property|selection|delta) for scene reads.\n"
+        "Use query_scene(action=overview|units|filter|class|property|selection|delta) for scene reads.\n"
         "Use get_session_context only when the user explicitly wants bridge + capabilities + scene + selection in one call.\n"
         "Use inspect_track_view to browse an object's animation/controller hierarchy before targeting a specific param_path.\n"
         "When working with plugins or unfamiliar classes, use discover_plugin_surface or get_plugin_manifest.\n"

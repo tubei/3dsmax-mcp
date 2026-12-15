@@ -10,6 +10,7 @@ from uuid import uuid4
 from . import binding
 
 UNDO_LABEL = "MCP run_python"
+USER_BUSY_MESSAGE = "3ds Max has an open undo operation; finish it, then run the script again."
 
 
 class _BridgeTooOld(Exception):
@@ -139,8 +140,7 @@ def run_script(code: str, timeout_s: float = 300, label: str = UNDO_LABEL) -> di
 
     rt = pymxs.runtime
     if rt.theHold.Holding():
-        return {"status": "error", "code": "USER_BUSY",
-                "error": "3ds Max has an open undo operation; finish it, then run the script again."}
+        return _script.refused("USER_BUSY", USER_BUSY_MESSAGE)
     activate()
     namespace: dict[str, Any] = {"__name__": "__mx_script__", "mx": mx, "rt": rt, "pymxs": pymxs}
     note = ""
@@ -157,17 +157,19 @@ def run_script(code: str, timeout_s: float = 300, label: str = UNDO_LABEL) -> di
     reply = _script.execute(code, namespace, timeout_s, transaction=lambda: step)
     if step.refused is not None:
         # Nothing ran, so there is nothing to roll back: the refusal is the whole reply.
-        return {"status": "error", "code": step.refused.code or "USER_BUSY", "error": step.refused.message}
+        return _script.refused(step.refused.code or "USER_BUSY", step.refused.message)
     reply["ran_in"] = "max"
     if note:
         reply["note"] = note
-    if reply.get("status") == "error":
-        details = reply.setdefault("details", {})
+    if reply.get("status") == "error" and reply["details"]["dispatched"]:
+        details = reply["details"]
         if details.get("tool"):
             # The launcher reached Max and raw rt/sdk edits may precede the failed mx call.
             if details.get("request_sent") is False:
                 details["tool_request_sent"] = False
-            details.update(request_sent=True, repeat_safe=False)
+            details["request_sent"] = True
+            if details.get("repeat_safe") is True:
+                del details["repeat_safe"]
             reply["retryable"] = False
         details["rolled_back"] = not (step.close_error or step.unrecorded)
         if step.close_error or step.unrecorded:
@@ -222,5 +224,6 @@ def launch(code: str, timeout_s: float, site: str = "") -> None:
         except BaseException as exc:  # noqa: BLE001 - the launcher must always answer
             # BaseException: past here an exception lands in pymxs, whose error printer ends
             # 3ds Max with exit() on a SystemExit.
-            reply = {"status": "error", "error": f"{type(exc).__name__}: {exc}", "ran_in": "max"}
+            reply = {"status": "error", "code": "SCRIPT_ERROR", "error": f"{type(exc).__name__}: {exc}",
+                     "ran_in": "max", "details": {"dispatched": True, "side_effects": "unknown"}}
     pymxs.runtime.MCP_RunPython_Result = json.dumps(reply, ensure_ascii=True, default=repr)

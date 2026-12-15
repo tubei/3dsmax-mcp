@@ -5,29 +5,12 @@ from __future__ import annotations
 import json
 
 from ...server import mcp, client
-from ..scene._query_scene_core import run_overview, run_selection
+from ..scene._query_scene_core import run_overview, run_selection, run_units
 
 
 def _unit_context() -> dict:
-    script = r"""(
-        fn esc value = (
-            local s = if value == undefined then "" else (value as string)
-            s = substituteString s "\\" "\\\\"
-            s = substituteString s "\"" "\\\""
-            s = substituteString s "\t" "\\t"
-            s = substituteString s "\r" "\\r"
-            s = substituteString s "\n" "\\n"
-            s
-        )
-        "{\"systemType\":\"" + (esc (units.SystemType as string)) + "\"" + \
-        ",\"systemScale\":" + (units.SystemScale as string) + \
-        ",\"displayType\":\"" + (esc (units.DisplayType as string)) + "\"" + \
-        ",\"distanceBase\":\"system units\"" + \
-        "}"
-    )"""
     try:
-        response = client.send_command(script, cmd_type="maxscript", timeout=5.0, probe=True)
-        payload = json.loads(response.get("result", "{}"))
+        payload = json.loads(run_units(client))
         return payload if isinstance(payload, dict) else {}
     except Exception:
         return {

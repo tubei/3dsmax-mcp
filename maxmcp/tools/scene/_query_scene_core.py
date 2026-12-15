@@ -14,7 +14,7 @@ from ...core.max_client import MaxClient
 
 _previous_snapshot: dict | None = None
 
-VALID_ACTIONS = frozenset({"overview", "filter", "class", "property", "selection", "delta"})
+VALID_ACTIONS = ("overview", "units", "filter", "class", "property", "selection", "delta")
 
 
 def normalize_action(action: str) -> str:
@@ -25,11 +25,14 @@ def dispatch_query_scene(client: MaxClient, action: str, **params: object) -> st
     act = normalize_action(action)
     if act not in VALID_ACTIONS:
         return json.dumps({
-            "error": f"Unknown action: {action}. Use overview, filter, class, property, selection, or delta.",
+            "code": "BAD_PARAM",
+            "error": f"Unknown action: {action}. Use one of {', '.join(VALID_ACTIONS)}.",
         })
 
     if act == "overview":
         return run_overview(client, int(params.get("max_roots", 50)))
+    if act == "units":
+        return run_units(client)
     if act == "filter":
         return run_filter(
             client,
@@ -85,6 +88,27 @@ def run_overview(client: MaxClient, max_roots: int = 50) -> str:
     maxscript = _overview_maxscript(max_roots)
     response = client.send_command(maxscript)
     return response.get("result", "{}")
+
+
+def run_units(client: MaxClient) -> str:
+    script = r"""(
+        fn esc value = (
+            local s = if value == undefined then "" else (value as string)
+            s = substituteString s "\\" "\\\\"
+            s = substituteString s "\"" "\\\""
+            s = substituteString s "\t" "\\t"
+            s = substituteString s "\r" "\\r"
+            s = substituteString s "\n" "\\n"
+            s
+        )
+        "{\"systemType\":\"" + (esc (units.SystemType as string)) + "\"" + \
+        ",\"systemScale\":" + (units.SystemScale as string) + \
+        ",\"displayType\":\"" + (esc (units.DisplayType as string)) + "\"" + \
+        ",\"distanceBase\":\"system units\"" + \
+        "}"
+    )"""
+    response = client.send_command(script, cmd_type="maxscript", timeout=5.0, probe=True)
+    return response["result"]
 
 
 def run_filter(
@@ -226,11 +250,11 @@ def run_class_instances(
     limit: int = 100,
 ) -> str:
     if not class_name and not superclass:
-        return json.dumps({"error": "class_name is required unless superclass is set"})
+        return json.dumps({"code": "BAD_PARAM", "error": "class_name is required unless superclass is set"})
 
     normalized_scope = (scope or "auto").strip().lower()
     if normalized_scope not in {"auto", "nodes", "refs"}:
-        return json.dumps({"error": "scope must be auto, nodes, or refs"})
+        return json.dumps({"code": "BAD_PARAM", "error": "scope must be auto, nodes, or refs"})
 
     if superclass:
         normalized_scope = "refs"
@@ -266,7 +290,7 @@ def run_find_by_property(
     class_filter: str = "",
 ) -> str:
     if not property_name:
-        return json.dumps({"error": "property_name is required"})
+        return json.dumps({"code": "BAD_PARAM", "error": "property_name is required"})
 
     if client.native_available:
         try:

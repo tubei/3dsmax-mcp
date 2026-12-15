@@ -19,6 +19,7 @@ from ...server import client, mcp
 from ... import mx
 from ...core.maxscript import safe_string
 from ...core.max_client import RequestOutcomeUnknown
+from ...inmax.runner import USER_BUSY_MESSAGE
 from ...mx import _script
 
 _MODULES = frozenset({
@@ -51,7 +52,7 @@ def _run_in_server(code: str, timeout_s: float) -> dict[str, Any]:
     safe_builtins: dict[str, Any] = {name: getattr(builtins, name) for name in _BUILTINS}
     safe_builtins["__import__"] = _import
     namespace: dict[str, Any] = {"__builtins__": safe_builtins, "__name__": "__mx_script__", "mx": mx}
-    reply = _script.execute(code, namespace, timeout_s)
+    reply = _script.execute(code, namespace, timeout_s, server=True)
     reply["ran_in"] = "server"
     return reply
 
@@ -104,9 +105,10 @@ def _launcher(code: str, timeout_s: float) -> str:
     bootstrap = safe_string(f"exec({ascii(_bootstrap())})")
     launch = safe_string(ascii(code))
     unavailable = safe_string(json.dumps({"unavailable": "3ds Max could not initialize its Python runner."}))
+    user_busy = safe_string(json.dumps(_script.refused("USER_BUSY", USER_BUSY_MESSAGE)))
     return f'''(
     if theHold.Holding() then
-        "{{\\"status\\":\\"error\\",\\"code\\":\\"USER_BUSY\\",\\"error\\":\\"3ds Max has an open undo operation; finish it, then run the script again.\\"}}"
+        "{user_busy}"
     else (
         global MCP_RunPython_Result
         local previous = MCP_RunPython_Result
@@ -155,7 +157,15 @@ def _run_in_max(code: str, timeout_s: float) -> tuple[dict[str, Any] | None, str
 def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
     """Run a Python script against 3ds Max through the `mx` API: one script instead of many tool calls.
 
-    Prefer it for multi-step work (build, measure, loop, verify). `mx` is pre-imported; every
+    For a single read, prefer the top-level tools `mx_help` (manuals and search),
+    `describe_class` (class parameters), `query_scene` (overview, filters or action="units") and
+    `inspect_object` (one node). For example, call describe_class(class_name="Helix", kind="shape").
+    Valid kind values are geometry, shape, helper, light, camera, spacewarp, modifier,
+    wsmodifier, material, texmap, map, renderer, atmospheric, effect, controller,
+    float_controller, position_controller, rotation_controller, scale_controller,
+    point3_controller and transform_controller.
+
+    Prefer run_python for multi-step work (build, measure, loop, verify). `mx` is pre-imported; every
     call goes through the same validated, guarded tools as the MCP tools and raises
     mx.MaxToolError (.code, .message, .hint) on failure. Units are scene units; positions are
     (x, y, z).
@@ -241,14 +251,21 @@ def run_python(code: str, timeout_s: float = 300, where: str = "auto") -> dict:
     Do not render unless the user asks.
     """
     if where not in {"auto", "max", "server"}:
-        return {"status": "error", "error": "where must be 'auto', 'max' or 'server'"}
+        return _script.refused("BAD_PARAM", "where must be 'auto', 'max' or 'server'")
+    if not code.strip():
+        return _script.refused("BAD_PARAM", "code is empty")
     reason = ""
     if where != "server":
+        # Reject invalid syntax before contacting Max. Its embedded Python compiles again.
+        try:
+            compile(code, "<script>", "exec")
+        except SyntaxError as exc:
+            return _script.syntax_error(exc)
         reply, reason = _run_in_max(code, timeout_s)
         if reply is not None:
             return reply
         if where == "max":
-            return {"status": "error", "error": f"Cannot run inside 3ds Max: {reason}"}
+            return _script.refused("BRIDGE_OUTDATED", f"Cannot run inside 3ds Max: {reason}")
     reply = _run_in_server(code, timeout_s)
     if reason:
         reply["note"] = f"Ran in the MCP server, not inside 3ds Max: {reason}"

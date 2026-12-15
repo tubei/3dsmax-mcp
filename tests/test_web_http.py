@@ -96,7 +96,7 @@ class WebHttpTests(unittest.TestCase):
     def test_health_discovery_and_removed_pairing(self):
         headers = {"Origin": SITE}
         health = self.client.get("/health", headers=headers)
-        self.assertEqual(health.json(), {"service": "3dsmax-mcp", "transport": "streamable-http", "version": 2})
+        self.assertEqual(health.json(), {"service": "3dsmax-mcp", "transport": "streamable-http", "version": 3})
         self.assertEqual(health.headers["Access-Control-Allow-Origin"], SITE)
         self.assertEqual(self.client.post("/pair", headers=headers, json={"code": "123456"}).status_code, 404)
 

@@ -22,6 +22,17 @@ TRACE_LIMIT = 100
 WARNING_LIMIT = 20
 
 
+def refused(code: str, message: str, **details: Any) -> dict[str, Any]:
+    """A failure before user code started."""
+    return {"status": "error", "code": code, "error": message,
+            "details": {**details, "dispatched": False, "side_effects": "none"}}
+
+
+def syntax_error(exc: SyntaxError) -> dict[str, Any]:
+    return refused("BAD_PARAM", f"SyntaxError: {exc.msg} (line {exc.lineno})",
+                   line=exc.lineno, source=(exc.text or "").rstrip())
+
+
 def plain(value: Any, depth: int = 0) -> Any:
     """A JSON-safe copy of a script's result; Nodes become {name, handle}."""
     if depth > 20:
@@ -70,14 +81,16 @@ def execute(
     timeout_s: float,
     *,
     transaction: Callable[[], ContextManager[Any]] | None = None,
+    server: bool = False,
 ) -> dict[str, Any]:
     """Run `code` in `namespace`, whose print() this replaces. Returns the run_python reply.
 
     transaction() wraps the run, e.g. one undo step that rolls back when the script raises;
     it must re-raise the script's exception.
+    server=True identifies the server namespace where scene operations are traced by mx.
     """
     if not code.strip():
-        return {"status": "error", "error": "code is empty"}
+        return refused("BAD_PARAM", "code is empty")
     printed: list[str] = []
     size = 0
 
@@ -96,8 +109,7 @@ def execute(
     try:
         compiled = compile(code, "<script>", "exec")
     except SyntaxError as exc:
-        return {"status": "error", "error": f"SyntaxError: {exc.msg} (line {exc.lineno})",
-                "details": {"line": exc.lineno, "source": (exc.text or "").rstrip()}}
+        return syntax_error(exc)
 
     timeout_s = max(1.0, min(float(timeout_s), 3600.0))
     run = _runtime.begin_run(time.monotonic() + timeout_s)
@@ -115,9 +127,14 @@ def execute(
             summary["images"] = list(run.images)
         return summary
 
+    dispatched = False
     try:
         with (transaction or contextlib.nullcontext)(), _Interrupter(threading.get_ident(), run, run.deadline):
+            dispatched = True
             exec(compiled, namespace)
+            # Serializing result can invoke Python code such as __repr__. Keep that in the
+            # script's undo step and deadline, with any tool calls recorded in its trace.
+            result = {"result": plain(namespace["result"])} if "result" in namespace else {}
     except BaseException as exc:  # noqa: BLE001 - report every script failure, including the timeout
         if isinstance(exc, KeyboardInterrupt):
             raise
@@ -125,19 +142,19 @@ def execute(
         line = frames[-1].lineno if frames else None
         lines = code.splitlines()
         source = lines[line - 1].strip() if line and line <= len(lines) else ""
-        details: dict[str, Any] = {"line": line, "source": source, **report()}
-        tool_error: dict[str, Any] = {}
+        timed_out = isinstance(exc, TimeoutError)
+        try:
+            text = str(exc)
+        except Exception:  # noqa: BLE001 - a script-defined __str__ can fail too
+            text = ""
+        if timed_out and not text:
+            text = f"time limit of {timeout_s:g} s reached"
+        details: dict[str, Any] = {}
+        tool_error: dict[str, Any] = {"code": "SCRIPT_TIMEOUT" if timed_out else "SCRIPT_ERROR"}
         if isinstance(exc, MaxToolError):
             nested = exc.details if isinstance(exc.details, dict) else {}
-            details = {**nested, **details, "tool": exc.tool, "code": exc.code, "hint": exc.hint}
-            earlier_dispatch = run.possible_dispatches > int(exc._may_have_dispatched)
-            if earlier_dispatch:
-                if nested.get("request_sent") is False:
-                    details["tool_request_sent"] = details.pop("request_sent")
-                details["repeat_safe"] = False
-            tool_error = {"code": exc.code, "retryable": exc.retryable and not earlier_dispatch,
-                          "hint": exc.hint}
-        text = str(exc) or (f"time limit of {timeout_s:g} s reached" if isinstance(exc, TimeoutError) else "")
+            details = {**nested, "tool": exc.tool, "code": exc.code, "hint": exc.hint}
+            tool_error = {"code": exc.code, "retryable": exc.retryable, "hint": exc.hint}
         if isinstance(exc, SystemExit):
             # sys.exit(), exit(), or quitMax, which pymxs raises as SystemExit. It never leaves
             # here: whatever runs the script would answer it by ending the process on the spot,
@@ -146,11 +163,23 @@ def execute(
             details["hint"] = ("A script cannot end the process it runs in. After quitMax, 3ds Max "
                                "closes by itself once the script has returned.")
         message = f"{type(exc).__name__}: {text}" + (f" (script line {line})" if line else "")
-        return {"status": "error", "error": message, **plain(tool_error), "details": plain(details)}
+        details.update(line=line, source=source, **report())
+        details = plain(details)
+        tool_error = plain(tool_error)
+        # Formatting the exception can itself make tool calls.
+        no_effects = not dispatched or (server and not timed_out and run.read_only)
+        if isinstance(exc, MaxToolError) and not no_effects:
+            earlier_dispatch = run.possible_dispatches > int(exc._may_have_dispatched)
+            not_sent = details.get("request_sent") is False
+            if earlier_dispatch and not_sent:
+                details["tool_request_sent"] = details.pop("request_sent")
+            # The last request may be a refused readback after a write in the same tool.
+            if earlier_dispatch or (not_sent and exc._may_have_dispatched):
+                details["repeat_safe"] = False
+                tool_error["retryable"] = False
+        details.update(dispatched=dispatched, side_effects="none" if no_effects else "unknown")
+        return {"status": "error", "error": message, **tool_error, "details": details}
     finally:
         _runtime.end_run()
 
-    summary = report()
-    if "result" in namespace:
-        summary["result"] = plain(namespace["result"])
-    return summary
+    return {**report(), **result}

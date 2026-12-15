@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import json as _json
-from typing import Any
+from typing import Any, Literal
 
 from ...server import mcp, client
 from ...core.coerce import DictValue, StrList
+from ._class_kinds import ClassKind
 
 _ACTIONS = ("describe", "get", "set")
 
@@ -19,7 +20,7 @@ def parameters(
     values: DictValue | None = None,
     names: StrList | None = None,
     class_name: str = "",
-    kind: str = "",
+    kind: ClassKind | Literal[""] = "",
     query: str = "",
     offset: int = 0,
     limit: int = 400,

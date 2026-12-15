@@ -2,7 +2,7 @@
 
 Profiles only decide what a client lists. Instance routing schemas stay complete in all modes:
 
-    code   run_python and the instance routing tools (the default)
+    code   run_python, the instance routing tools, and selected read-only queries (the default)
     full   every tool
 
 MCP_TOOL_PROFILE, else `[mcp] tool_profile` in the user's mcp_config.ini, selects one.
@@ -22,10 +22,12 @@ from typing import Any, Callable
 
 from .core.tool_response import make_structured_tool
 from .registry import ToolRegistry, signature_text, summary_line
+from .tools.inspection._class_kinds import CLASS_KINDS
 from .user_config import TOOL_DOCS, TOOL_PROFILES, setting
 
 ROUTING_MODULE = "system.routing"
 SCRIPT_MODULE = "system.python_api"
+_CODE_QUERY_TOOLS = ("mx_help", "describe_class", "query_scene", "inspect_object")
 
 # The tools most tasks use: hybrid docs keep their full manual. Keep the list small: each
 # entry costs its schema on every model request.
@@ -33,6 +35,7 @@ DIRECT_TOOLS = frozenset({
     "query_scene", "inspect_object", "create_object", "transform_object", "set_object_property",
     "delete_objects", "clone_objects", "add_modifier", "set_modifier_property", "assign_material",
     "set_material_property", "execute_maxscript", "capture_viewport", "undo_last", "run_python",
+    "mx_help", "describe_class",
 })
 
 _READ_ONLY = frozenset({
@@ -40,9 +43,13 @@ _READ_ONLY = frozenset({
     "analyze_node_orientation", "geometry_qa", "contact_check", "pick_component", "capture_viewport",
     "capture_multi_view", "capture_screen", "watch_scene", "walk_references", "map_class_relationships",
     "learn_scene_patterns", "search_max_files", "batch_file_info", "mcg_get_context", "mcg_list_graphs",
-    "mcg_inspect_graph", "mcg_search_operators",
+    "mcg_inspect_graph", "mcg_search_operators", "mx_help", "describe_class", "inspect_object",
 })
 _READ_ONLY_PREFIXES = ("get_", "inspect_", "discover_", "list_")
+# MCP's scene-read hints can still cover file output or changes to runtime state.
+_READS_WITH_SIDE_EFFECTS = frozenset({
+    "capture_viewport", "capture_multi_view", "capture_screen", "get_tyflow_particles",
+})
 _DESTRUCTIVE = frozenset({
     "mesh_edit", "pulze_set", "pulze_restore", "scene_patch", "scene_qa", "delete_objects",
     "collapse_modifier_stack", "batch_replace_materials", "replace_material", "remove_modifier",
@@ -56,13 +63,15 @@ _IDEMPOTENT = frozenset({
     "get_materials", "get_material_library", "get_material_slots", "inspect_material_network", "inspect_object",
     "inspect_properties", "get_session_context", "capture_viewport", "capture_multi_view", "capture_screen",
     "select_objects", "set_visibility", "mcg_get_context", "mcg_list_graphs", "mcg_inspect_graph",
-    "mcg_search_operators",
+    "mcg_search_operators", "mx_help", "describe_class",
 })
 
 SCRIPT_INSTRUCTIONS = (
-    "Work in 3ds Max by writing run_python scripts against the mx API; it is the only operational tool. "
-    "mx.tools.<name>(**arguments) runs modeling tools. Select or release Max outside scripts. mx.help() lists them by group, "
-    "mx.find_tools('what you need') searches them, and mx.help(name) prints one tool's manual."
+    "Use mx_help for mx tool discovery and manuals, describe_class for class parameters, query_scene for scene "
+    "queries, and inspect_object for a specific node. Prefer these top-level read-only tools for standalone queries. "
+    f"Optional describe_class kind values: {', '.join(CLASS_KINDS)}. "
+    "Use run_python scripts against the mx API for edits and multi-step work. "
+    "mx.tools.<name>(**arguments) calls the tools inside a script. Select or release Max outside scripts."
 )
 _LISTED_INSTRUCTIONS = (
     "For work with more than one step (build, edit, measure, verify), write one run_python script "
@@ -79,10 +88,29 @@ _EXPECTED_PID_INSTRUCTIONS = (
 )
 
 
+def _has_read_only_hint(name: str, *, registered: bool = True) -> bool:
+    return name in _READ_ONLY or (registered and name.startswith(_READ_ONLY_PREFIXES))
+
+
+def is_read_only(name: str, arguments: dict[str, Any], *, registered: bool = True) -> bool:
+    """Only known registry entries may qualify by name prefix alone."""
+    if name == "parameters":
+        action = arguments.get("action", "describe")
+        return type(action) is str and (action or "describe").strip().lower() in ("describe", "get")
+    if name == "cosmos_search":
+        return arguments.get("thumbnails", False) is False  # A contact sheet is saved to disk.
+    if name == "get_tyflow_particle_count":
+        return arguments.get("update", True) is False  # Updating advances the timeline and simulates particles.
+    if name == "watch_scene":
+        action = arguments.get("action", "status")
+        return type(action) is str and action in ("status", "get")
+    return _has_read_only_hint(name, registered=registered) and name not in _READS_WITH_SIDE_EFFECTS
+
+
 def tool_hints(name: str) -> dict[str, bool]:
     """The MCP annotation hints of one tool, by its name."""
     hints: dict[str, bool] = {}
-    if name in _READ_ONLY or name.startswith(_READ_ONLY_PREFIXES):
+    if _has_read_only_hint(name):
         hints["readOnlyHint"] = True
     if name in _DESTRUCTIVE:
         hints["destructiveHint"] = True
@@ -169,7 +197,7 @@ class ToolProfile:
 
     @property
     def scripted(self) -> bool:
-        """Whether run_python is the only operational tool a client lists."""
+        """Whether the client uses the code profile."""
         return self.name == "code"
 
     @property
@@ -177,15 +205,17 @@ class ToolProfile:
         """Whether listed tools are shortened."""
         return not self.scripted and self.docs != "complete"
 
-    def lists(self, module: str) -> bool:
-        """Whether an MCP client is shown the tools that maxmcp/tools/<module>.py declares."""
-        return module in (ROUTING_MODULE, SCRIPT_MODULE) or not self.scripted
+    def lists(self, module: str, name: str) -> bool:
+        """Whether the profile lists this tool for MCP clients."""
+        return not self.scripted or module in (ROUTING_MODULE, SCRIPT_MODULE) or name in _CODE_QUERY_TOOLS
 
     def startup_modules(self, registry: ToolRegistry) -> list[str]:
         """The modules of maxmcp/tools to import at startup, so that the tools a client lists exist."""
         modules = [ROUTING_MODULE, SCRIPT_MODULE]
-        if not self.scripted:
-            modules += registry.index.values()
+        if self.scripted:
+            modules.extend(registry.index[name] for name in _CODE_QUERY_TOOLS)
+        else:
+            modules.extend(registry.index.values())
         return list(dict.fromkeys(modules))
 
     def instructions(self) -> str:

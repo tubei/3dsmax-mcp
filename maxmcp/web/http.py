@@ -65,7 +65,7 @@ def create_app(
     desktop_sessions: DesktopSessions | None = None,
 ) -> ASGIApp:
     async def health(_request: Request) -> JSONResponse:
-        return _reply({"service": "3dsmax-mcp", "transport": "streamable-http", "version": 2})
+        return _reply({"service": "3dsmax-mcp", "transport": "streamable-http", "version": 3})
 
     desktop = desktop_sessions if desktop_sessions is not None else DesktopSessions()
 

@@ -14,7 +14,7 @@ from itertools import count
 from pathlib import Path
 from typing import Annotated, Any, Callable, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation
 
 from . import undo_scope
 from .hints import type_hints
@@ -28,6 +28,7 @@ from .error_hints import (
 
 
 class ErrorCode(str, Enum):
+    ERROR = "ERROR"
     NOT_FOUND = "NOT_FOUND"
     AMBIGUOUS = "AMBIGUOUS"
     PLUGIN_MISSING = "PLUGIN_MISSING"
@@ -46,6 +47,8 @@ class ErrorCode(str, Enum):
     DUPLICATE_NAME = "DUPLICATE_NAME"
     PATCH_APPLY_FAILED = "PATCH_APPLY_FAILED"
     MAXSCRIPT_INTERRUPTED = "MAXSCRIPT_INTERRUPTED"
+    SCRIPT_TIMEOUT = "SCRIPT_TIMEOUT"
+    SCRIPT_ERROR = "SCRIPT_ERROR"
     UNSAVED_CHANGES = "UNSAVED_CHANGES"
     REQUEST_OUTCOME_UNKNOWN = "REQUEST_OUTCOME_UNKNOWN"
     BRIDGE_OUTDATED = "BRIDGE_OUTDATED"
@@ -333,7 +336,11 @@ def _classify_error_code(message: str, error_type: str = "") -> ErrorCode:
         or ("plugin" in lowered and "not loaded" in lowered)
     ):
         return ErrorCode.PLUGIN_MISSING
-    return ErrorCode.BAD_PARAM
+    if error_type in {"ValueError", "ValidationError"} or (
+        error_type == "ToolError" and message.lower().startswith("unknown action:")
+    ):
+        return ErrorCode.BAD_PARAM
+    return ErrorCode.ERROR
 
 
 def _normalize_error(
@@ -460,6 +467,14 @@ def _finalize_envelope(payload: dict[str, Any]) -> dict[str, Any]:
     return validated.model_dump(mode="json", exclude_none=True)
 
 
+def _script_details(error: dict[str, Any]) -> dict[str, Any]:
+    details = error.get("details")
+    if not isinstance(details, dict):
+        details = {} if details is None else {"bridge_details": details}
+        error["details"] = details
+    return details
+
+
 def envelope_result(
     raw: Any,
     *,
@@ -471,6 +486,11 @@ def envelope_result(
     """Wrap a tool return value in a stable envelope dict."""
     result = _json_or_raw(raw)
     error = _error_from_result(result, raw)
+    if tool_name == "run_python" and error is not None:
+        # A partial launcher reply cannot prove that user code never ran.
+        details = _script_details(error)
+        if type(details.get("dispatched")) is not bool or details.get("side_effects") not in ("none", "unknown"):
+            details.update(dispatched=True, side_effects="unknown")
     warnings = _coerce_warnings(result)
 
     if tripback_mode() == "minimal":
@@ -512,6 +532,12 @@ def envelope_exception(
     script: str | None = None,
 ) -> dict[str, Any]:
     error = _error_from_exception(exc)
+    if tool_name == "run_python":
+        details = _script_details(error)
+        # A queued request may be cancelled after sending, before the executor starts it.
+        sent = details.get("request_sent")
+        dispatched = type(sent) is not bool or details.get("executed", sent) is not False
+        details.update(dispatched=dispatched, side_effects="unknown" if dispatched else "none")
     if tripback_mode() == "minimal":
         payload: dict[str, Any] = {"ok": False, "error": error}
         slim = _slim_transport(transport)
@@ -656,12 +682,15 @@ def make_structured_tool(
             resolved_params.append(param.replace(annotation=resolved_annotations[param.name]))
         else:
             resolved_params.append(param)
+    tool_name = getattr(fn, "__name__", "") or ""
     pid_guard = pid_guard and EXPECTED_PID_PARAM not in fn_signature.parameters
     if pid_guard:
-        guard = Parameter(EXPECTED_PID_PARAM, Parameter.KEYWORD_ONLY, default=None, annotation=_EXPECTED_PID_TYPE)
+        # Let expect_pid validate the original value and return a script receipt, even for True (coerced to 1).
+        pid_type = SkipValidation[_EXPECTED_PID_TYPE] if tool_name == "run_python" else _EXPECTED_PID_TYPE
+        guard = Parameter(EXPECTED_PID_PARAM, Parameter.KEYWORD_ONLY, default=None, annotation=pid_type)
         at = next((i for i, p in enumerate(resolved_params) if p.kind is Parameter.VAR_KEYWORD), len(resolved_params))
         resolved_params.insert(at, guard)
-        resolved_annotations[EXPECTED_PID_PARAM] = _EXPECTED_PID_TYPE
+        resolved_annotations[EXPECTED_PID_PARAM] = pid_type
 
     # Advertise the envelope shape to MCP clients, not the inner tool return type.
     fn_signature = fn_signature.replace(
@@ -670,7 +699,6 @@ def make_structured_tool(
     )
     resolved_annotations = dict(resolved_annotations)
     resolved_annotations["return"] = ToolEnvelope
-    tool_name = getattr(fn, "__name__", "") or ""
 
     @wraps(fn)
     def wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:

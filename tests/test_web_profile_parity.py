@@ -120,7 +120,7 @@ async def stdio_baseline(parameters):
                     ("tools/call", {"name": "get_selected_max_instance", "arguments": {}}, selection),
                 ]
 
-                async def call(name, **args):
+                async def call(name, /, **args):
                     reply = await session.call_tool(name, args)
                     results.append(("tools/call", {"name": name, "arguments": args}, reply))
                     return reply.structuredContent
@@ -134,6 +134,10 @@ async def stdio_baseline(parameters):
                 await call("select_max_instance", pid=1101, expected_instance_key="stale")
                 await call("get_selected_max_instance")
                 await call("run_python", code="result = 1", where="max", expected_pid=2202)
+                await call("describe_class", class_name="Helix", kind="shape", expected_pid=2202)
+                await call("query_scene", action="overview", expected_pid=2202)
+                await call("query_scene", action="units", expected_pid=2202)
+                await call("inspect_object", name="Box001", expected_pid=2202)
     return initialized, results
 
 
@@ -152,8 +156,10 @@ class BrowserDesktopProfileParityTests(unittest.TestCase):
 
         parameters = worker_parameters(profile, docs)
         direct, results = anyio.run(stdio_baseline, parameters)
-        names = {tool.name for tool in results[0][2].tools}
-        schemas = {tool.name: tool.inputSchema for tool in results[0][2].tools}
+        self.assertEqual(direct.serverInfo.version, "2.2.0")
+        tools = {tool.name: tool for tool in results[0][2].tools}
+        names = set(tools)
+        schemas = {name: tool.inputSchema for name, tool in tools.items()}
         select = schemas["select_max_instance"]
         self.assertEqual(select["required"], ["pid"])
         self.assertLessEqual(select.get("minProperties", 0), 1)
@@ -163,14 +169,14 @@ class BrowserDesktopProfileParityTests(unittest.TestCase):
             self.assertFalse(schemas[query].get("required"))
             self.assertEqual(schemas[query].get("minProperties", 0), 0)
         for name, schema in schemas.items():
-            if name not in {"tool_help", "list_max_instances", "get_selected_max_instance",
+            if name not in {"tool_help", "mx_help", "list_max_instances", "get_selected_max_instance",
                             "select_max_instance", "release_max_instance"}:
                 self.assertIn("expected_pid", schema["properties"], name)
         calls = [reply for method, _, reply in results if method == "tools/call"]
         selection = calls[0]
         self.assertFalse(selection.isError)
         self.assertIsNone(selection.structuredContent["result"]["target_pid"])
-        _, listing, old, old_check, old_scene, new, new_check, new_scene, stale, after, wrong = (
+        _, listing, old, old_check, old_scene, new, new_check, new_scene, stale, after, *wrong_target = (
             reply.structuredContent for reply in calls
         )
         key = listing["result"]["instances"][0]["instance_key"]
@@ -182,11 +188,22 @@ class BrowserDesktopProfileParityTests(unittest.TestCase):
             self.assertEqual(scene["result"]["result"], 3)
         self.assertEqual(stale["error"]["code"], "TARGET_MISMATCH")
         self.assertEqual(after, new_check)
-        self.assertEqual(wrong["error"]["code"], "TARGET_MISMATCH")
+        self.assertEqual(len(wrong_target), 5)
+        for reply in wrong_target:
+            self.assertEqual(reply["error"]["code"], "TARGET_MISMATCH")
+            self.assertIs(reply["error"]["details"]["request_sent"], False)
         self.assertIn("run_python", names)
         if profile == "code":
             self.assertEqual(names, {"list_max_instances", "select_max_instance", "get_selected_max_instance",
-                                     "release_max_instance", "run_python"})
+                                     "release_max_instance", "run_python", "mx_help", "describe_class",
+                                     "query_scene", "inspect_object"})
+            self.assertNotIn("expected_pid", schemas["mx_help"]["properties"])
+            kind = schemas["describe_class"]["properties"]["kind"]
+            kinds = {item for variant in kind.get("anyOf", [kind]) for item in variant.get("enum", [])}
+            self.assertIn("shape", kinds)
+            for name in ("mx_help", "describe_class", "query_scene", "inspect_object"):
+                self.assertTrue(tools[name].annotations.readOnlyHint, name)
+                self.assertTrue(tools[name].annotations.idempotentHint, name)
         else:
             self.assertEqual("tool_help" in names, docs != "complete")
             self.assertIn("capture_viewport", names)
