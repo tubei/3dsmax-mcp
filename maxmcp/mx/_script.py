@@ -126,8 +126,17 @@ def execute(
         lines = code.splitlines()
         source = lines[line - 1].strip() if line and line <= len(lines) else ""
         details: dict[str, Any] = {"line": line, "source": source, **report()}
+        tool_error: dict[str, Any] = {}
         if isinstance(exc, MaxToolError):
-            details.update({"tool": exc.tool, "code": exc.code, "hint": exc.hint})
+            nested = exc.details if isinstance(exc.details, dict) else {}
+            details = {**nested, **details, "tool": exc.tool, "code": exc.code, "hint": exc.hint}
+            earlier_dispatch = run.possible_dispatches > int(exc._may_have_dispatched)
+            if earlier_dispatch:
+                if nested.get("request_sent") is False:
+                    details["tool_request_sent"] = details.pop("request_sent")
+                details["repeat_safe"] = False
+            tool_error = {"code": exc.code, "retryable": exc.retryable and not earlier_dispatch,
+                          "hint": exc.hint}
         text = str(exc) or (f"time limit of {timeout_s:g} s reached" if isinstance(exc, TimeoutError) else "")
         if isinstance(exc, SystemExit):
             # sys.exit(), exit(), or quitMax, which pymxs raises as SystemExit. It never leaves
@@ -137,7 +146,7 @@ def execute(
             details["hint"] = ("A script cannot end the process it runs in. After quitMax, 3ds Max "
                                "closes by itself once the script has returned.")
         message = f"{type(exc).__name__}: {text}" + (f" (script line {line})" if line else "")
-        return {"status": "error", "error": message, "details": plain(details)}
+        return {"status": "error", "error": message, **plain(tool_error), "details": plain(details)}
     finally:
         _runtime.end_run()
 

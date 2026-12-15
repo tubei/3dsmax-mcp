@@ -13,8 +13,8 @@ from difflib import get_close_matches
 from importlib import import_module
 from typing import Any, Callable
 
-# A script calling run_python would start a script inside a script.
-_BLOCKED = frozenset({"run_python"})
+# Keep script execution and changes to the selected instance at the top level.
+_BLOCKED = frozenset({"run_python", "select_max_instance", "release_max_instance"})
 
 Backend = Callable[[str, dict[str, Any]], dict[str, Any]]
 _backend: Backend | None = None
@@ -32,6 +32,7 @@ class MaxToolError(RuntimeError):
         self.retryable = bool(error.get("retryable"))
         self.details = error.get("details")
         self.hint = hint
+        self._may_have_dispatched = False
         text = f"{tool}: [{self.code}] {self.message}"
         if hint and hint.get("message"):
             text += f" (hint: {hint['message']})"
@@ -70,6 +71,7 @@ class Run:
         # Image files to hand back with the reply (renders, captures), so they need no second call.
         self.images: list[str] = []
         self.in_call = False
+        self.possible_dispatches = 0
 
 
 def begin_run(deadline: float | None = None) -> Run:
@@ -125,7 +127,8 @@ def call(tool: str, /, **arguments: Any) -> Any:
     `tool` is positional-only, so a tool may take an argument named `tool` (invoke_tool).
     """
     if tool in _BLOCKED:
-        raise MaxToolError(tool, {"code": "BAD_PARAM", "message": f"{tool} cannot be called from mx"})
+        raise MaxToolError(tool, {"code": "BAD_PARAM", "message": f"{tool} cannot be called from mx",
+                                  "details": {"request_sent": False}})
     run = getattr(_local, "run", None)
     if run is not None and run.deadline is not None and time.monotonic() > run.deadline:
         raise TimeoutError("run_python time limit reached; no further tool calls were made")
@@ -133,6 +136,7 @@ def call(tool: str, /, **arguments: Any) -> Any:
     started = time.perf_counter()
     if run is not None:
         run.in_call = True
+        run.possible_dispatches += 1
     try:
         envelope = (_backend or _registry())(tool, arguments)
     finally:
@@ -146,7 +150,12 @@ def call(tool: str, /, **arguments: Any) -> Any:
             if entry not in run.warnings:
                 run.warnings.append(entry)
     if not envelope.get("ok"):
-        raise MaxToolError(tool, envelope.get("error"), envelope.get("hint"))
+        failure = MaxToolError(tool, envelope.get("error"), envelope.get("hint"))
+        failure._may_have_dispatched = not (isinstance(failure.details, dict)
+                                            and failure.details.get("request_sent") is False)
+        if run is not None and not failure._may_have_dispatched:
+            run.possible_dispatches -= 1
+        raise failure
     return envelope.get("result")
 
 

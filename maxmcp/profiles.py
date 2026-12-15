@@ -1,7 +1,6 @@
 """Tool profiles: which tools an MCP client lists, and how they are documented.
 
-Every tool is in the ToolRegistry whatever the profile, so a run_python script reaches all
-of them as mx.tools.<name>(**arguments). The profile only decides what a client lists:
+Profiles only decide what a client lists. Instance routing schemas stay complete in all modes:
 
     code   run_python and the instance routing tools (the default)
     full   every tool
@@ -62,7 +61,7 @@ _IDEMPOTENT = frozenset({
 
 SCRIPT_INSTRUCTIONS = (
     "Work in 3ds Max by writing run_python scripts against the mx API; it is the only operational tool. "
-    "mx.tools.<name>(**arguments) runs any of the ~180 3dsmax-mcp tools. mx.help() lists them by group, "
+    "mx.tools.<name>(**arguments) runs modeling tools. Select or release Max outside scripts. mx.help() lists them by group, "
     "mx.find_tools('what you need') searches them, and mx.help(name) prints one tool's manual."
 )
 _LISTED_INSTRUCTIONS = (
@@ -75,7 +74,7 @@ _SIGNATURE_INSTRUCTIONS = (
     "tool's full manual and JSON schema when the signature is not enough."
 )
 _EXPECTED_PID_INSTRUCTIONS = (
-    "Every tool except the instance routing tools also accepts expected_pid (int): the call is "
+    "Every scene tool also accepts expected_pid (int): the call is "
     "refused, with nothing sent, unless it reaches the 3ds Max with that PID."
 )
 
@@ -143,17 +142,6 @@ def compact_input_schema(schema: Any) -> Any:
     return node
 
 
-def _without_expected_pid(schema: dict[str, Any]) -> dict[str, Any]:
-    """Leave expected_pid out of a listed schema; calls still accept it."""
-    properties = schema.get("properties")
-    if not isinstance(properties, dict) or "expected_pid" not in properties:
-        return schema
-    schema = {**schema, "properties": {k: v for k, v in properties.items() if k != "expected_pid"}}
-    if "required" in schema:
-        schema["required"] = [name for name in schema["required"] if name != "expected_pid"]
-    return schema
-
-
 def _forbid_unknown_arguments(tool: Any) -> None:
     """A free-form schema no longer constrains argument names, so refuse unknown ones."""
     model = tool.fn_metadata.arg_model
@@ -186,7 +174,7 @@ class ToolProfile:
 
     @property
     def _compact(self) -> bool:
-        """Whether listed tools are shortened, with expected_pid named once in the instructions."""
+        """Whether listed tools are shortened."""
         return not self.scripted and self.docs != "complete"
 
     def lists(self, module: str) -> bool:
@@ -212,12 +200,10 @@ class ToolProfile:
     def document(self, tool: Any, fn: Callable[..., Any]) -> None:
         """Shorten what a client is sent for one listed tool, as tool_docs asks.
 
-        `tool` is the FastMCP tool and `fn` the function it was made from. A tool listed
-        as a signature advertises `{"type": "object"}`; its arguments are still validated
-        against the Python signature, strictly. The code profile lists five tools and
-        leaves them as they are.
+        Preserve routing schemas and advertise expected_pid even on signature-only
+        tools. Business arguments remain open in the listing and validated at call time.
         """
-        if self.scripted:
+        if self.scripted or fn.__module__.endswith("." + ROUTING_MODULE):
             return
         schema = compact_input_schema(tool.parameters)
         if self._compact and (self.docs == "signature" or tool.name not in DIRECT_TOOLS):
@@ -225,10 +211,11 @@ class ToolProfile:
             self._manuals[tool.name] = {
                 "name": tool.name, "description": tool.description, "input_schema": schema, "signature": signature}
             tool.description = f"{summary_line(tool.description)[:200]}\n{signature}"
+            guard = schema.get("properties", {}).get("expected_pid")
             schema = {"type": "object"}
+            if guard is not None:
+                schema["properties"] = {"expected_pid": guard}
             _forbid_unknown_arguments(tool)
-        elif self._compact:
-            schema = _without_expected_pid(schema)
         tool.parameters = schema
 
     def add_own_tools(

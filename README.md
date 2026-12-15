@@ -9,7 +9,7 @@
 
 This is the unofficial 3ds Max MCP server and plugin. [Model Context Protocol](https://modelcontextprotocol.io).
 
-**Current release: 2.0.1** — see [CHANGELOG.md](docs/CHANGELOG.md).
+**2.1.0 in development** · [Changes](docs/CHANGELOG.md) · [Windows Web build and verification](docs/WINDOWS_BUILD.md)
 
 ## Features
 

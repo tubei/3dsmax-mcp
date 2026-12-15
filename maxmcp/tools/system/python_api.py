@@ -18,13 +18,14 @@ from ...assets import ASSETS
 from ...server import client, mcp
 from ... import mx
 from ...core.maxscript import safe_string
-from ...core.max_client import MaxBridgeError
+from ...core.max_client import RequestOutcomeUnknown
 from ...mx import _script
 
 _MODULES = frozenset({
     "math", "cmath", "json", "re", "itertools", "functools", "collections", "statistics", "random",
     "dataclasses", "typing", "enum", "copy", "string", "decimal", "fractions", "operator", "textwrap", "numbers",
 })
+_PYTHON_READY = "__MCP_RunPython_Ready__"
 _BUILTINS = (
     "abs", "all", "any", "ascii", "bin", "bool", "bytes", "callable", "chr", "classmethod", "complex", "dict",
     "dir", "divmod", "enumerate", "filter", "float", "format", "frozenset", "getattr", "hasattr", "hash", "hex",
@@ -55,8 +56,8 @@ def _run_in_server(code: str, timeout_s: float) -> dict[str, Any]:
     return reply
 
 
-def _bootstrap(code: str, timeout_s: float) -> str:
-    """Python source that 3ds Max runs: maxmcp.inmax on its path, then the script.
+def _bootstrap() -> str:
+    """Python source that prepares the runner before any user code can execute.
 
     Max keeps imported modules for the session, so maxmcp is imported anew when its
     source changed since the last script (a development checkout, or an upgrade).
@@ -87,7 +88,8 @@ def _bootstrap(code: str, timeout_s: float) -> str:
         "        del sys.modules[_name]\n"
         "    sys._maxmcp_stamp = _stamp\n"
         "import maxmcp.inmax.runner as _runner\n"
-        f"_runner.launch({code!r}, {float(timeout_s)!r}, _site)\n"
+        "from pymxs import runtime as _rt\n"
+        f"_rt.MCP_RunPython_Result = {_PYTHON_READY!r}\n"
     )
 
 
@@ -99,45 +101,53 @@ def _launcher(code: str, timeout_s: float) -> str:
     python.Execute either, which runs its code inside a hold of its own; builtins.exec
     called through python.import opens none.
     """
-    bootstrap = safe_string(f"exec({ascii(_bootstrap(code, timeout_s))}, {{}})")
+    bootstrap = safe_string(f"exec({ascii(_bootstrap())})")
+    launch = safe_string(ascii(code))
+    unavailable = safe_string(json.dumps({"unavailable": "3ds Max could not initialize its Python runner."}))
     return f'''(
     if theHold.Holding() then
         "{{\\"status\\":\\"error\\",\\"code\\":\\"USER_BUSY\\",\\"error\\":\\"3ds Max has an open undo operation; finish it, then run the script again.\\"}}"
     else (
         global MCP_RunPython_Result
         local previous = MCP_RunPython_Result
-        local reply
+        local py, scope, ready = false
         MCP_RunPython_Result = undefined
         try (
-            local py = python.import "builtins"
-            py.exec "{bootstrap}" (py.dict())
-            reply = MCP_RunPython_Result
-        ) catch (
-            MCP_RunPython_Result = previous
-            throw()
-        )
+            py = python.import "builtins"
+            scope = py.dict()
+            py.exec "{bootstrap}" scope
+            ready = MCP_RunPython_Result == "{_PYTHON_READY}"
+        ) catch (ready = false)
         MCP_RunPython_Result = previous
-        if classof reply != String do throw "run_python returned no result."
-        reply
+        if not ready then "{unavailable}"
+        else (
+            local reply
+            MCP_RunPython_Result = undefined
+            try (
+                py.exec "_runner.launch({launch}, {float(timeout_s)!r}, _site)" scope
+                reply = MCP_RunPython_Result
+            ) catch (reply = undefined)
+            MCP_RunPython_Result = previous
+            if classof reply != String do reply = ""
+            reply
+        )
     )
 )'''
 
 
 def _run_in_max(code: str, timeout_s: float) -> tuple[dict[str, Any] | None, str]:
     """(reply, "") when the script ran inside Max, else (None, why it could not)."""
-    try:
-        response = client.send_command(_launcher(code, timeout_s), cmd_type="maxscript", timeout=timeout_s + 30)
-    except MaxBridgeError as exc:
-        return None, f"3ds Max refused to run Python ({exc})"
+    # Only an explicit pre-execution refusal permits a second attempt in the server.
+    response = client.send_command(_launcher(code, timeout_s), cmd_type="maxscript", timeout=timeout_s + 30)
     text = response.get("result")
     try:
         reply = json.loads(text) if isinstance(text, str) else None
     except ValueError:
         reply = None
-    if not isinstance(reply, dict):
-        return None, f"unexpected reply from 3ds Max: {str(text)[:200]}"
-    if "unavailable" in reply:
-        return None, str(reply["unavailable"])
+    if isinstance(reply, dict) and set(reply) == {"unavailable"} and isinstance(reply["unavailable"], str):
+        return None, reply["unavailable"]
+    if not isinstance(reply, dict) or not reply:
+        raise RequestOutcomeUnknown("No valid Python result from 3ds Max. Inspect the scene before retrying.")
     return reply, ""
 
 

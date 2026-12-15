@@ -163,6 +163,12 @@ def run_script(code: str, timeout_s: float = 300, label: str = UNDO_LABEL) -> di
         reply["note"] = note
     if reply.get("status") == "error":
         details = reply.setdefault("details", {})
+        if details.get("tool"):
+            # The launcher reached Max and raw rt/sdk edits may precede the failed mx call.
+            if details.get("request_sent") is False:
+                details["tool_request_sent"] = False
+            details.update(request_sent=True, repeat_safe=False)
+            reply["retryable"] = False
         details["rolled_back"] = not (step.close_error or step.unrecorded)
         if step.close_error or step.unrecorded:
             details["rollback_error"] = step.close_error or f"Only part of the script was rolled back: {step.unrecorded}."

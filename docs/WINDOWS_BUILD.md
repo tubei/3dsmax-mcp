@@ -76,7 +76,7 @@ pwsh -File .\packaging\windows\build.ps1 -InnoCompiler $inno
 2. 脚本把五组原生文件放入 `native\bin`，准备 Max 内运行的 Python 依赖，构建项目 wheel。
 3. 在 `build\windows-web` 下组装独立的 Python 运行时与 Autodesk 插件包，校验年份和导入路径，最后调用 Inno Setup 生成 EXE。[打包脚本](../packaging/windows/build.ps1)
 
-打包成功后查看文件和生成时间。当前项目版本 2.0.1 对应 `dist\3dsmax-mcp-2.0.1-Web-Setup.exe`，文件名的版本来自项目配置。[项目版本](../pyproject.toml)
+打包成功后查看文件和生成时间。当前项目版本 2.1.0 对应 `dist\3dsmax-mcp-2.1.0-Web-Setup.exe`，文件名的版本来自项目配置。[项目版本](../pyproject.toml)
 
 ```powershell
 Get-ChildItem -Path .\dist -Filter '*-Web-Setup.exe'
@@ -117,7 +117,8 @@ curl.exe --noproxy "*" -i -H "Origin: http://127.0.0.1:3002" http://127.0.0.1:97
 从白名单中的网页使用 Streamable HTTP 直连 `http://127.0.0.1:9765/mcp`，无需 token。若要验证 MCP 初始化和工具列表与 stdio 一致，可在源码根目录、Max 已打开时运行下列命令。场景操作和多实例验收见连接指南。[Windows 网页连接与验收](WEB.md#构建与验证)
 
 ```powershell
-uv run --locked --no-install-project python packaging/windows/smoke_web.py --origin http://127.0.0.1:3002 --handshake-only
+uv sync --locked --no-install-project
+uv run --no-sync python packaging/windows/smoke_web.py --origin http://127.0.0.1:3002 --handshake-only
 ```
 
 ## 常见问题

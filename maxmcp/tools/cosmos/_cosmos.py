@@ -75,7 +75,7 @@ def _context(client, renderer):
                               % (url, len(matches), wanted, target["target_pid"]), "COSMOS_NO_IMPORTER")
         if matches:
             service.importer_id = matches[0]["id"]
-            return service, matches[0]
+            return service, {**matches[0], "instance_key": target["instance_key"]}
     if not answered:
         raise errors[0]
     raise CosmosError("Expected one %s Cosmos importer for Max PID %s; open Cosmos in that renderer."
@@ -387,25 +387,31 @@ def import_asset(client, package_id, wait_seconds, renderer):
             result.update(state="queued" if asset["availability"] == 2 else "downloading", next="Call cosmos_import with this asset_id when ready.")
             return result
         operation_client = MaxClient()
-        operation_client.select_max_instance(importer["pid"])
+        # Download can outlive Max. Keep the identity verified before it began.
+        operation_client.select_max_instance(importer["pid"], expected_instance_key=importer["instance_key"])
         client = operation_client
         before = _asset_snapshot(client, asset)
         selected = _selection(client)
-        if client.get_selected_max_instance().get("target_pid") != importer["pid"]:
+        target = client.get_selected_max_instance()
+        if not target["available"] or target["instance_key"] != importer["instance_key"]:
             raise CosmosError("Selected Max instance changed before import.", "COSMOS_TARGET_CHANGED")
         _selection(client, [])
+        result["repeat_safe"] = False
         try:
             # Native Chaos importer owns its normal host undo/import behavior.
             # Never hold Max's main thread or a theHold transaction across this RPC.
-            try:
-                service.timeout = 30
-                service.import_asset(asset["id"], asset["revision"])
-                after = _wait_import(client, asset, before)
-            except Exception as exc:
-                return {**result, "state": "import_unknown", "repeat_safe": False,
-                        "message": str(exc), "next": "Inspect the requested asset in Max before retrying."}
+            service.timeout = 30
+            service.import_asset(asset["id"], asset["revision"])
+            after = _wait_import(client, asset, before)
+        except Exception as exc:
+            result.update(state="import_unknown", message=str(exc),
+                          next="Inspect the requested asset in Max before retrying.")
+            return result
         finally:
-            _selection(client, selected)
+            try:
+                _selection(client, selected)
+            except Exception as exc:
+                result["selection_restore_error"] = str(exc) or type(exc).__name__
         resources = {}
         for kind in ("nodes", "materials", "maps"):
             old = {x["handle"] for x in before[kind]}
@@ -423,12 +429,17 @@ def import_asset(client, package_id, wait_seconds, renderer):
                 resources[kind].append(item)
         expected = {"model": "nodes", "material": "materials", "hdri": "maps"}.get(asset["kind"])
         observed = bool(expected) and any(item["created"] for item in resources[expected])
-        return {**result, "state": "imported" if observed else "imported_unverified",
-                "renderer": importer["renderer"], "max_pid": importer["pid"],
-                "repeat_safe": False, **resources}
+        result.update(state="imported" if observed else "imported_unverified",
+                      renderer=importer["renderer"], max_pid=importer["pid"], **resources)
+        return result
     finally:
         try:
             if operation_client is not None:
-                operation_client.release_max_instance()
+                try:
+                    operation_client.release_max_instance()
+                except Exception as exc:
+                    if result.get("repeat_safe") is not False:
+                        raise
+                    result["temporary_client_release_error"] = str(exc) or type(exc).__name__
         finally:
             _import_lock.release()
